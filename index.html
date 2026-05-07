@@ -3745,7 +3745,7 @@ async function runEligibilityCheck() {
   } else {
     var tid0 = lastAnalysisTid || (document.getElementById('an-tid') ? document.getElementById('an-tid').value.trim() : '');
     if (tid0) {
-      try { var rr = await fetch('/tender-quickview/' + encodeURIComponent(tid0)); if (rr.ok) { var qd = await rr.json(); pqCriteria = qd.pq_criteria || []; } } catch(e) {}
+      try { var rr = await fetch('/tender-quickview/' + encodeURIComponent(tid0)); if (rr.ok) { var qd = await rr.json(); pqCriteria = qd.pq_criteria || qd.pq_criteria_excel || []; } } catch(e) {}
     }
   }
   if (!pqCriteria.length) { el.innerHTML = '<div class="empty-state">No PQ criteria found. Analyse a tender first.</div>'; return; }
@@ -4136,9 +4136,8 @@ async function runRiskScan() {
   showLoading('Scanning risks...');
 
   try {
-    // Try server risk scan first, fall back to local computation
-    var r = await fetch('/risk-scan/' + tid);
-    var d = r.ok ? await r.json() : null;
+    // Compute risk locally from tender data (no server call needed)
+    var d = null;
     hideLoading();
     renderRiskContent(t, d);
   } catch(e) {

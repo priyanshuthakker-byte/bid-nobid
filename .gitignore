@@ -1,3 +1,20 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+*.log
+server_test.log
+
+# Generated at runtime — not committed
+data/jobs/
+data/drafts/
+data/daily_digest_latest.json
+data/daily_digest_latest.txt
+temp/
+
+# Local secrets
+.env
+config_settings.json
+
+# OS
+.DS_Store
+Thumbs.db

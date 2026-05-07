@@ -249,35 +249,6 @@ def _extract_basic_no_ai(all_text: str) -> dict:
     }
 
 
-def _extract_basic_no_ai(all_text: str) -> dict:
-    """Lightweight, rules-only extraction for no-AI mode."""
-    lines = [ln.strip() for ln in (all_text or "").splitlines() if ln.strip()]
-
-    def _pick(keyword_groups, limit=8):
-        out = []
-        for ln in lines:
-            ll = ln.lower()
-            if any(any(k in ll for k in group) for group in keyword_groups):
-                if 20 <= len(ln) <= 500:
-                    out.append(ln)
-            if len(out) >= limit:
-                break
-        return out
-
-    pq_lines = _pick([["turnover", "experience", "eligibility", "emd", "solvency", "iso", "gst", "pan", "bidder"]], limit=12)
-    tq_lines = _pick([["technical", "methodology", "team", "qualification", "marks", "scoring", "evaluation"]], limit=12)
-    scope_lines = _pick([["scope", "work", "supply", "implementation", "deliverable", "services"]], limit=10)
-    pay_lines = _pick([["payment", "milestone", "invoice", "terms", "schedule"]], limit=10)
-
-    return {
-        "pq_criteria": [{"criterion": x, "status": "REVIEW", "nascent_remark": "No-AI extract"} for x in pq_lines],
-        "tq_criteria": [{"criterion": x, "status": "REVIEW", "nascent_remark": "No-AI extract"} for x in tq_lines],
-        "scope_items": scope_lines,
-        "payment_terms": pay_lines,
-    }
-
-
-
 # ── FIX 3: Admin token for sensitive endpoints ───────────────────────────────
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
 
@@ -1085,14 +1056,6 @@ async def api_quota_status():
 _TOKEN_LOG_FILE = OUTPUT_DIR / "token_usage.json"
 _token_log_lock = threading.Lock()
 
-def _load_token_log() -> dict:
-    if _TOKEN_LOG_FILE.exists():
-        try:
-            return json.loads(_TOKEN_LOG_FILE.read_text())
-        except Exception:
-            pass
-    return {"today": {}, "total": {"calls": 0, "input_tokens": 0, "output_tokens": 0}}
-
 def _save_token_log(data: dict):
     """Write token log locally + backup to Drive so it survives restarts."""
     try:
@@ -1295,7 +1258,7 @@ async def import_excel(file: UploadFile = File(...)):
                 continue
             existing = db["tenders"].get(tid, {})
             if existing:
-                for field in ["ref_no","brief","org_name","location","estimated_cost_raw","estimated_cost_cr","deadline","days_left","deadline_status","doc_fee","emd","msme_exemption","eligibility","checklist","is_gem"]:
+                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","checklist_raw","source","is_gem","state","stage"]:
                     if t.get(field) is not None:
                         existing[field] = t[field]
                 if not existing.get("bid_no_bid_done"):
@@ -1791,7 +1754,7 @@ async def reclassify_tender(t247_id: str):
         raise HTTPException(404, "Not found")
     if t.get("manual_verdict"):
         return {"status": "skipped", "verdict": t["verdict"], "reason": "Manual verdict locked"}
-    r = classify_tender(t.get("brief", ""), t.get("estimated_cost_raw", 0), t.get("eligibility", ""), t.get("checklist", ""))
+    r = classify_tender(t.get("brief", ""), t.get("estimated_cost", 0), t.get("eligibility", ""), t.get("checklist", ""))
     t.update({"verdict": r["verdict"], "verdict_color": r["verdict_color"], "reason": r["reason"]})
     db["tenders"][t247_id] = t
     save_db(db)
@@ -1816,7 +1779,7 @@ async def set_verdict_manual(t247_id: str, payload: dict):
         t["manual_verdict_note"] = (payload.get("note") or "").strip()[:200]
     db["tenders"][t247_id] = t
     save_db(db)
-    asyncio.create_task(sync_to_drive_async())
+    # save_db already persists to disk (Drive sync is handled inside save_db)
     return {"status": "ok", "verdict": verdict, "manual_verdict": not payload.get("_clear_manual")}
 
 @app.post("/reclassify-all")
@@ -1827,7 +1790,7 @@ async def reclassify_all():
     for tid, t in db["tenders"].items():
         if t.get("bid_no_bid_done") or t.get("manual_verdict"):
             continue
-        r = classify_tender(t.get("brief", ""), t.get("estimated_cost_raw", 0), t.get("eligibility", ""), t.get("checklist", ""))
+        r = classify_tender(t.get("brief", ""), t.get("estimated_cost", 0), t.get("eligibility", ""), t.get("checklist", ""))
         t.update({"verdict": r["verdict"], "verdict_color": r["verdict_color"], "reason": r["reason"]})
         counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
     save_db(db)
@@ -3371,7 +3334,6 @@ def _t247_auto_login(cfg: dict) -> str:
     print(f"✅ T247 auto-login OK — user {user_id} exp {exp_str}")
     return token
 
-    raise ValueError(f"T247 login failed. Check credentials in Settings. Last error: {last_err}")
 
 
 def _t247_get_token(cfg: dict) -> str:
@@ -3414,9 +3376,10 @@ def _t247_merge_tenders(tenders: list) -> dict:
             continue
         if tid in db["tenders"]:
             existing = db["tenders"][tid]
-            for field in ["ref_no","brief","org_name","location","estimated_cost_raw","estimated_cost_cr",
-                          "deadline","days_left","deadline_status","doc_fee","emd","msme_exemption",
-                          "eligibility","checklist","is_gem","tender_name"]:
+            for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr",
+                          "deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd",
+                          "msme_exempt","msme_exemption","eligibility","checklist","checklist_raw",
+                          "source","is_gem","state","stage"]:
                 if t.get(field) is not None:
                     existing[field] = t[field]
             db["tenders"][tid] = existing
