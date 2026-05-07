@@ -523,7 +523,7 @@ select option{background:var(--bg2)}
 <div id="main">
 
 <!-- OFFLINE MODE BANNER -->
-<div id="offline-mode-banner" style="display:none;background:#1e1a0e;border-bottom:2px solid #f59e0b;padding:8px 20px;font-size:12px;color:#f59e0b;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+<div id="offline-mode-banner" style="display:none;background:#1e1a0e;border-bottom:2px solid #f59e0b;padding:8px 20px;font-size:12px;color:#f59e0b;align-items:center;gap:12px;flex-wrap:wrap">
   <span style="font-weight:700;letter-spacing:.5px">OFFLINE MODE</span>
   <span style="color:#fcd34d">No Gemini API key — analysis uses rule-based engine (zero API cost). All core features work.</span>
   <a href="#" onclick="showPage('settings');document.getElementById('offline-mode-banner').style.display='none';return false" style="color:#f59e0b;text-decoration:underline;font-weight:600;margin-left:auto">Configure API key →</a>
@@ -6129,15 +6129,13 @@ document.addEventListener('DOMContentLoaded', async function() {
   await loadOpsDailyReport();
   refreshProfileKeywords();
   updateTokenMeter();
-  // Check offline mode — show banner if no API key
+  // Check offline mode — show/hide banner based on API key presence
   (async function() {
     try {
       var r = await fetch('/api/mode');
       var d = await r.json();
-      if (d.offline_mode) {
-        var banner = document.getElementById('offline-mode-banner');
-        if (banner) banner.style.display = 'flex';
-      }
+      var banner = document.getElementById('offline-mode-banner');
+      if (banner) banner.style.display = d.offline_mode ? 'flex' : 'none';
     } catch(e) {}
   })();
   setInterval(updateStatusBar, 30000);
