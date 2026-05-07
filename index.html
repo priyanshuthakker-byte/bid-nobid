@@ -4619,115 +4619,186 @@ function buildSidePanelContent(t) {
   var v = getVerdict(t);
   var dl = getDaysLeft(t);
   var matchTags = buildMatchTags(t);
-  var html = '<div style="margin-bottom:10px">' +
-    '<span class="badge badge-' + v + '" style="font-size:12px;padding:4px 10px">' + v + '</span>' +
-    (t.is_gem ? ' <span class="gem-tag">GeM</span>' : '') +
-  '</div>' +
-  '<div style="font-size:13px;font-weight:600;color:#fff;margin-bottom:6px;line-height:1.4">' + (t.brief || '—') + '</div>' +
-  '<div style="font-size:11px;color:var(--text3);margin-bottom:12px">' + (t.org_name || '') + (t.location ? ' · ' + t.location : '') + '</div>';
 
-  if (matchTags) html += '<div style="margin-bottom:12px"><div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Project Match</div>' + matchTags + '</div>';
-
-  html += '<table style="width:100%;font-size:11.5px;border-collapse:collapse">';
-  var rows = [
-    ['T247 ID', t.t247_id || '—'],
-    ['Ref No', t.ref_no || '—'],
-    ['Value', t.estimated_cost_cr ? '₹' + t.estimated_cost_cr + ' Cr' : '—'],
-    ['EMD', t.emd || '—'],
-    ['Deadline', t.deadline || '—'],
-    ['Days Left', daysDisplay(dl)],
-    ['Status', t.status || '—'],
-    ['Win %', t.win_probability ? t.win_probability.toFixed(1) + '%' : '—'],
-  ];
-  rows.forEach(function(r) {
-    html += '<tr><td style="padding:5px 0;color:var(--text3);width:40%">' + r[0] + '</td><td style="padding:5px 0;color:var(--text)">' + r[1] + '</td></tr>';
-  });
-  html += '</table>';
-
-  // Corrigendum alert
-  if (t.has_corrigendum || t.corrigendum_count > 0) {
-    html += '<div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:6px;padding:8px 10px;margin-bottom:10px;font-size:11.5px;color:var(--amber)">📋 <b>Corrigendum Issued</b> — check latest documents before bidding. Files: ' + (t.corrigendum_files||[]).join(', ') + '</div>';
+  // ── helper: section heading ──
+  function spSec(label) {
+    return '<div style="font-size:9px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin:14px 0 6px;padding-bottom:4px;border-bottom:1px solid var(--border2)">' + label + '</div>';
+  }
+  // ── helper: key-value row ──
+  function spRow(label, val, color) {
+    if (!val || val === '—' || val === '') return '';
+    return '<div style="display:flex;gap:6px;padding:3px 0"><span style="color:var(--text3);font-size:11px;min-width:110px;flex-shrink:0">' + label + '</span><span style="color:' + (color||'var(--text)') + ';font-size:11px;flex:1">' + val + '</span></div>';
+  }
+  // ── helper: full text block (collapsible) ──
+  function spBlock(label, text, uid) {
+    if (!text || !text.trim()) return '';
+    var lines = text.trim().split(/\n|;/).map(function(l){ return l.trim(); }).filter(function(l){ return l.length > 2; });
+    var inner = lines.length > 1
+      ? '<ul style="margin:0;padding-left:14px">' + lines.map(function(l){ return '<li style="font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:2px">' + l + '</li>'; }).join('') + '</ul>'
+      : '<div style="font-size:11px;color:var(--text2);line-height:1.5">' + text.trim() + '</div>';
+    return spSec(label) +
+      '<details id="sp-det-' + uid + '" style="cursor:pointer">' +
+        '<summary style="font-size:10.5px;color:var(--blue);list-style:none;outline:none;margin-bottom:6px">▶ Show ' + lines.length + ' item' + (lines.length!==1?'s':'') + '</summary>' +
+        inner +
+      '</details>';
   }
 
-  html += '<div style="display:flex;flex-direction:column;gap:6px;margin-top:14px">' +
-    '<button class="btn btn-primary" style="width:100%" onclick="setCtxAndAnalyse(\'' + t.t247_id + '\',\'' + esc(t.brief) + '\')">🔍 Analyse with AI</button>' +
-    '<button class="btn btn-ghost" style="width:100%" onclick="downloadTenderDoc(\'' + t.t247_id + '\')">⬇ Download Docs</button>' +
-    (t.bid_no_bid_done ? '<button class="btn btn-ghost" style="width:100%" onclick="openEditorForTender(\'' + t.t247_id + '\')">✏️ Edit Report</button>' : '') +
-    '<button class="btn btn-ghost" style="width:100%;color:var(--purple)" onclick="reclassifyOne(\'' + t.t247_id + '\',event)">↺ Re-run Analysis</button>' +
-  '</div>' +
-  '<div style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:6px">' +
-    '<button class="btn btn-ghost btn-sm" style="color:var(--amber)" onclick="markPrebidSent(\'' + t.t247_id + '\')">📬 Prebid Sent</button>' +
-    '<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="skipTender(\'' + t.t247_id + '\',null)">🚫 Skip</button>' +
-  '</div>' +
-  '<div style="margin-top:8px">' +
-    '<label style="font-size:10px;color:var(--text3);display:block;margin-bottom:4px">OVERRIDE VERDICT</label>' +
-    '<div style="display:flex;gap:6px">' +
-      '<select id="sp-verdict-' + t.t247_id + '" style="flex:1;padding:5px 8px;font-size:11px;background:var(--bg4);border:1px solid var(--border);color:#fff;border-radius:6px">' +
-        '<option value="">— Keep current —</option>' +
-        '<option value="BID">✅ BID</option>' +
-        '<option value="CONDITIONAL">⚠ CONDITIONAL</option>' +
-        '<option value="NO-BID">❌ NO-BID</option>' +
-        '<option value="REVIEW">? REVIEW</option>' +
-      '</select>' +
-      '<button class="btn btn-ghost btn-sm" onclick="setVerdict(\'' + t.t247_id + '\')">Set</button>' +
-    '</div>' +
-  '</div>' +
-  '<div style="margin-top:8px">' +
-    '<label style="font-size:10px;color:var(--text3);display:block;margin-bottom:4px">MOVE STAGE</label>' +
-    '<div style="display:flex;gap:6px">' +
-      '<select id="sp-stage-' + t.t247_id + '" style="flex:1;padding:5px 8px;font-size:11px;background:var(--bg4);border:1px solid var(--border);color:#fff;border-radius:6px">' +
-        '<option value="">— Keep current —</option>' +
-        '<option value="Identified">Identified</option>' +
-        '<option value="Pre-bid Sent">Pre-bid Sent</option>' +
-        '<option value="Bid Submitted">Bid Submitted</option>' +
-        '<option value="L1 Awaited">L1 Awaited</option>' +
-        '<option value="Won">Won</option>' +
-        '<option value="Lost">Lost</option>' +
-        '<option value="Not Interested">Skipped</option>' +
-      '</select>' +
-      '<button class="btn btn-ghost btn-sm" onclick="setStage(\'' + t.t247_id + '\')">Move</button>' +
+  var html = '';
+
+  // ── Top: verdict + badges ──
+  html += '<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap">' +
+    '<span class="badge badge-' + v + '" style="font-size:12px;padding:4px 10px">' + v + '</span>' +
+    (t.is_gem ? '<span class="gem-tag">GeM</span>' : '<span style="font-size:10px;padding:2px 7px;border-radius:10px;background:var(--bg4);color:var(--text3)">Non-GeM</span>') +
+    (t.source ? '' : '') +
+  '</div>';
+
+  // ── Full tender title ──
+  html += '<div style="font-size:12.5px;font-weight:600;color:#fff;margin-bottom:6px;line-height:1.45">' + (t.tender_name || t.brief || '—') + '</div>';
+  html += '<div style="font-size:11px;color:var(--text3);margin-bottom:4px">' + (t.org_name || '') + '</div>';
+  if (t.location) html += '<div style="font-size:10.5px;color:var(--text3);margin-bottom:10px">📍 ' + t.location + '</div>';
+
+  // ── Verdict reason ──
+  if (t.reason) html += '<div style="padding:7px 10px;background:var(--bg4);border-left:3px solid var(--' + (v==='BID'?'green':v==='NO-BID'?'red':v==='CONDITIONAL'?'amber':'blue') + ');border-radius:4px;font-size:11px;color:var(--text2);line-height:1.5;margin-bottom:10px">' + t.reason + '</div>';
+
+  // ── Corrigendum alert ──
+  if (t.has_corrigendum || t.corrigendum_count > 0) {
+    html += '<div style="background:rgba(245,158,11,.1);border:1px solid var(--amber);border-radius:6px;padding:7px 10px;margin-bottom:10px;font-size:11px;color:var(--amber)">📋 <b>Corrigendum Issued</b> — check latest docs. Files: ' + (t.corrigendum_files||[]).join(', ') + '</div>';
+  }
+
+  // ── Project match tags ──
+  if (matchTags) html += '<div style="margin-bottom:10px">' + matchTags + '</div>';
+
+  // ── Action buttons ──
+  html += '<div style="display:flex;flex-direction:column;gap:5px;margin-bottom:12px">' +
+    '<button class="btn btn-primary" style="width:100%" onclick="setCtxAndAnalyse(\'' + t.t247_id + '\',\'' + esc(t.tender_name||t.brief) + '\')">🔍 Analyse Tender</button>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px">' +
+      '<button class="btn btn-ghost btn-sm" onclick="downloadTenderDoc(\'' + t.t247_id + '\')">⬇ Docs</button>' +
+      (t.bid_no_bid_done ? '<button class="btn btn-ghost btn-sm" onclick="openEditorForTender(\'' + t.t247_id + '\')">✏ Report</button>' : '<button class="btn btn-ghost btn-sm" style="opacity:.4" disabled>✏ Report</button>') +
+      '<button class="btn btn-ghost btn-sm" style="color:var(--amber)" onclick="markPrebidSent(\'' + t.t247_id + '\')">📬 Prebid</button>' +
+      '<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="skipTender(\'' + t.t247_id + '\',null)">🚫 Skip</button>' +
     '</div>' +
   '</div>';
 
+  // ── SECTION 1: Basic Info ──
+  html += spSec('Tender Details');
+  html += spRow('T247 ID', t.t247_id);
+  html += spRow('Ref No', t.ref_no);
+  html += spRow('Source', t.source || (t.is_gem ? 'GeM' : 'Non-GeM'));
+  if (t.quantity) html += spRow('Quantity', t.quantity);
+  if (t.state) html += spRow('State', t.state);
+
+  // ── SECTION 2: Financials ──
+  html += spSec('Financials');
+  if (t.estimated_cost_cr) html += spRow('Est. Cost', '₹' + t.estimated_cost_cr + ' Cr');
+  else if (t.estimated_cost && t.estimated_cost > 0) html += spRow('Est. Cost', '₹' + (t.estimated_cost/1e7).toFixed(2) + ' Cr');
+  html += spRow('EMD', t.emd ? '₹' + t.emd : '');
+  html += spRow('Tender Fee', t.tender_fee || t.doc_fee);
+  html += spRow('PBG %', t.pbg_percentage);
+  html += spRow('MSME Exempt', t.msme_exempt || t.msme_exemption);
+  html += spRow('Startup Exempt', t.startup_exemption);
+
+  // ── SECTION 3: Timeline ──
+  html += spSec('Timeline');
+  html += spRow('Submission', t.deadline || t.bid_submission_date);
+  html += spRow('Days Left', daysDisplay(dl), dl <= 3 ? 'var(--red)' : dl <= 7 ? 'var(--amber)' : 'var(--green)');
+  html += spRow('Opening Date', t.bid_opening_date);
+  html += spRow('Bid Validity', t.bid_validity);
+  html += spRow('Contract Period', t.contract_period);
+
+  // ── SECTION 4: GeM-specific ──
+  if (t.is_gem) {
+    html += spSec('GeM Details');
+    html += spRow('Ministry', t.ministry);
+    html += spRow('Department', t.department);
+    html += spRow('Office', t.office);
+    html += spRow('Evaluation', t.evaluation_method);
+    html += spRow('Type of Bid', t.type_of_bid);
+    html += spRow('Turnover Req.', t.turnover_required);
+    html += spRow('Experience', t.experience_years ? t.experience_years + ' yrs' : '');
+    html += spRow('Similar Category', t.similar_category);
+    html += spRow('MSE Preference', t.mse_preference);
+    html += spRow('MII Preference', t.mii_preference);
+    html += spRow('Past Exp. Req.', t.past_exp_required);
+  }
+
+  // ── SECTION 5: PQ Criteria (GeM Excel or post-analysis) ──
+  var pq = t.pq_criteria_excel || t.pq_criteria || [];
+  if (pq.length) {
+    html += spSec('PQ / Eligibility Criteria (' + pq.length + ')');
+    pq.forEach(function(c) {
+      var st = (c.nascent_status || c.status || 'Review').toUpperCase();
+      var col = st==='MET' ? 'var(--green)' : st==='CONDITIONAL'||st==='REVIEW' ? 'var(--amber)' : st.includes('NOT') ? 'var(--red)' : 'var(--text3)';
+      var icon = st==='MET' ? '✓' : st.includes('NOT') ? '✗' : '⚠';
+      html += '<div style="display:flex;gap:7px;padding:5px 0;border-bottom:1px solid var(--border2);align-items:flex-start">' +
+        '<span style="color:' + col + ';font-size:12px;flex-shrink:0;margin-top:1px">' + icon + '</span>' +
+        '<div style="flex:1;min-width:0">' +
+          '<div style="font-size:11px;color:var(--text);line-height:1.4">' + (c.criteria || c.criterion || c.description || '') + '</div>' +
+          (c.nascent_remark || c.remark ? '<div style="font-size:10px;color:var(--text3);margin-top:2px">' + (c.nascent_remark || c.remark) + '</div>' : '') +
+        '</div>' +
+      '</div>';
+    });
+  }
+
+  // ── SECTION 6: Eligibility (full, collapsible) ──
+  var eligText = t.eligibility || '';
+  if (eligText && eligText.length > 5) {
+    html += spBlock('Eligibility Criteria (Full)', eligText, 'elig-' + t.t247_id);
+  }
+
+  // ── SECTION 7: Checklist (full, collapsible) ──
+  var chkText = t.checklist_raw || t.checklist || '';
+  if (chkText && chkText.length > 5) {
+    html += spBlock('Document Checklist (Full)', chkText, 'chk-' + t.t247_id);
+  }
+
+  // ── SECTION 8: GeM doc requirements ──
+  if (t.is_gem && t.doc_required && t.doc_required.length > 5) {
+    html += spBlock('Documents Required (GeM)', t.doc_required, 'docreq-' + t.t247_id);
+  }
+
+  // ── SECTION 9: Scope of work (post-analysis) ──
+  if (t.scope_of_work) {
+    html += spBlock('Scope of Work', t.scope_of_work, 'scope-' + t.t247_id);
+  }
+
+  // ── SECTION 10: Saved documents ──
   var atts = (t.attachments || []).filter(function(a){ return a && a.vault_id; });
   if (atts.length) {
-    html += '<div style="margin-top:12px">' +
-      '<div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">Saved Documents</div>';
+    html += spSec('Saved Documents');
     atts.slice().reverse().slice(0, 5).forEach(function(a) {
-      var sz = a.size ? (' (' + Math.round(a.size / 1024) + ' KB)') : '';
-      html += '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">' +
-        '<div style="flex:1;min-width:0;font-size:11px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + (a.name || 'Document') + '">' + (a.name || 'Document') + sz + '</div>' +
+      var sz = a.size ? ' (' + Math.round(a.size / 1024) + ' KB)' : '';
+      html += '<div style="display:flex;gap:6px;align-items:center;margin-bottom:5px">' +
+        '<div style="flex:1;min-width:0;font-size:11px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + (a.name||'Document') + '">' + (a.name||'Document') + sz + '</div>' +
         '<button class="btn btn-ghost btn-sm" onclick="downloadVaultFile(\'' + a.vault_id + '\')">Open</button>' +
       '</div>';
     });
-    html += '</div>';
   }
 
-  if (t.eligibility) html += '<div style="margin-top:12px"><div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Eligibility (excerpt)</div><div style="font-size:11px;color:var(--text2);line-height:1.5;max-height:80px;overflow:hidden">' + (t.eligibility||'').substring(0,300) + '...</div></div>';
-
-  // Scope of work (from quickview)
-  if (t.scope_of_work) html += '<div style="margin-top:12px"><div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Scope of Work</div><div style="font-size:11px;color:var(--text2);line-height:1.5;max-height:100px;overflow:hidden">' + (t.scope_of_work||'').substring(0,400) + '</div></div>';
-
-  // PQ criteria inline (from quickview)
-  var pq = t.pq_criteria || [];
-  if (pq.length) {
-    html += '<div style="margin-top:12px"><div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">PQ Eligibility (' + pq.length + ' criteria)</div>';
-    pq.slice(0, 5).forEach(function(c) {
-      var st = (c.nascent_status||c.status||'Review').toUpperCase().replace(/ /g,'-');
-      var col = st === 'MET' ? 'var(--green)' : st === 'CONDITIONAL' ? 'var(--amber)' : st.includes('NOT') ? 'var(--red)' : 'var(--text3)';
-      var icon = st === 'MET' ? '✓' : st === 'CONDITIONAL' ? '⚠' : st.includes('NOT') ? '✗' : '?';
-      html += '<div style="display:flex;gap:6px;padding:4px 0;border-bottom:1px solid var(--border);align-items:flex-start">' +
-        '<span style="color:' + col + ';font-size:12px;flex-shrink:0;margin-top:1px">' + icon + '</span>' +
-        '<div style="flex:1;min-width:0"><div style="font-size:11px;color:var(--text)">' + (c.criterion||c.description||'').substring(0,60) + '</div>' +
-        (c.remark ? '<div style="font-size:10px;color:var(--text3)">' + c.remark.substring(0,80) + '</div>' : '') + '</div>' +
-      '</div>';
-    });
-    if (pq.length > 5) html += '<div style="font-size:10px;color:var(--text3);padding:4px 0">+' + (pq.length-5) + ' more — click Analyse to see all</div>';
-    html += '</div>';
-  }
-
-  // Reason / AI verdict note
-  if (t.reason && !t.reason.includes('AI did not')) html += '<div style="margin-top:10px;padding:8px;background:var(--bg4);border-radius:6px;font-size:11px;color:var(--text2);line-height:1.5"><b>AI note:</b> ' + t.reason.substring(0,200) + '</div>';
+  // ── SECTION 11: Controls ──
+  html += spSec('Controls');
+  html += '<div style="display:flex;gap:6px;margin-bottom:6px">' +
+    '<select id="sp-verdict-' + t.t247_id + '" style="flex:1;padding:5px 8px;font-size:11px;background:var(--bg4);border:1px solid var(--border);color:#fff;border-radius:6px">' +
+      '<option value="">— Verdict —</option>' +
+      '<option value="BID">✅ BID</option>' +
+      '<option value="CONDITIONAL">⚠ CONDITIONAL</option>' +
+      '<option value="NO-BID">❌ NO-BID</option>' +
+      '<option value="REVIEW">? REVIEW</option>' +
+    '</select>' +
+    '<button class="btn btn-ghost btn-sm" onclick="setVerdict(\'' + t.t247_id + '\')">Set</button>' +
+  '</div>';
+  html += '<div style="display:flex;gap:6px">' +
+    '<select id="sp-stage-' + t.t247_id + '" style="flex:1;padding:5px 8px;font-size:11px;background:var(--bg4);border:1px solid var(--border);color:#fff;border-radius:6px">' +
+      '<option value="">— Stage —</option>' +
+      '<option value="Identified">Identified</option>' +
+      '<option value="Pre-bid Sent">Pre-bid Sent</option>' +
+      '<option value="Bid Submitted">Bid Submitted</option>' +
+      '<option value="L1 Awaited">L1 Awaited</option>' +
+      '<option value="Won">Won</option>' +
+      '<option value="Lost">Lost</option>' +
+      '<option value="Not Interested">Skipped</option>' +
+    '</select>' +
+    '<button class="btn btn-ghost btn-sm" onclick="setStage(\'' + t.t247_id + '\')">Move</button>' +
+  '</div>';
 
   return html;
 }
