@@ -116,6 +116,17 @@ def deadline_status(dl: int) -> str:
     if dl <= 14: return "SOON"
     return "OK"
 
+def _state_from_location(loc: str) -> str:
+    """'City, State, Country' → State"""
+    parts = [p.strip() for p in (loc or "").split(",")]
+    return parts[1] if len(parts) >= 3 else (parts[0] if parts else "")
+
+def _to_num(val) -> float:
+    try:
+        return float(str(val).replace(",", "")) if val else 0.0
+    except Exception:
+        return 0.0
+
 def process_excel(filepath: str) -> List[Dict]:
     import openpyxl
     wb = openpyxl.load_workbook(filepath, data_only=True)
@@ -123,9 +134,11 @@ def process_excel(filepath: str) -> List[Dict]:
 
     for sheet_name in wb.sheetnames:
         ws = wb[sheet_name]
-        is_gem = sheet_name.lower().strip() == "gem tenders" or sheet_name.lower().startswith("gem")
+        sn = sheet_name.lower().strip()
+        is_gem = (sn == "gem tenders" or sn.startswith("gem")) and "non" not in sn
+        source = "GeM" if is_gem else "Non-GeM"
 
-        headers = [str(cell.value or "").strip().lower() for cell in ws[1]]
+        headers = [str(c.value or "").strip().lower() for c in ws[1]]
 
         def col(*names):
             for name in names:
@@ -135,33 +148,37 @@ def process_excel(filepath: str) -> List[Dict]:
             return None
 
         idx = {
-            "t247_id": col("t247 id", "t247id"),
-            "ref_no": col("reference no", "ref no", "reference"),
-            "brief": col("tender brief", "brief", "description", "title"),
-            "cost": col("estimated cost", "cost", "value"),
-            "deadline": col("deadline", "last date", "submission date"),
-            "location": col("location", "state", "city"),
-            "org": col("organization", "organisation", "dept", "department"),
-            "doc_fee": col("document fee", "doc fee", "tender fee", "processing fee"),
-            "emd": col("emd", "earnest"),
-            "msme": col("msme exemption", "msme"),
-            "startup": col("startup exemption", "startup"),
-            "quantity": col("quantity"),
-            "eligibility": col("eligibility criteria", "eligibility"),
-            "checklist": col("checklist"),
-            "bid_opening": col("bid opening date", "opening date"),
+            "t247_id":      col("t247 id", "t247id"),
+            "ref_no":       col("reference no", "ref no"),
+            "brief":        col("tender brief", "brief", "description", "title"),
+            "cost":         col("estimated cost", "cost", "value"),
+            "deadline":     col("deadline", "last date", "submission date"),
+            "location":     col("location", "state", "city"),
+            "org":          col("organization", "organisation", "dept"),
+            "doc_fee":      col("document fee", "doc fee", "tender fee"),
+            "emd":          col("emd", "earnest"),
+            "msme":         col("msme exemption", "msme"),
+            "startup":      col("startup exemption", "startup"),
+            "quantity":     col("quantity"),
+            "eligibility":  col("eligibility criteria", "eligibility"),
+            "checklist":    col("checklist"),
+            # GeM-specific
+            "bid_opening":  col("bid opening date", "opening date"),
             "bid_validity": col("bid offer validity", "validity"),
-            "ministry": col("ministry", "ministry/state"),
-            "department": col("department name"),
-            "office": col("office name"),
+            "ministry":     col("ministry", "ministry/state"),
+            "department":   col("department name"),
+            "office":       col("office name"),
             "turnover_req": col("minimum average annual turnover", "turnover of the bidder"),
-            "exp_years": col("years of past experience", "past experience required"),
-            "contract_period": col("contract period"),
-            "similar_cat": col("similar category"),
-            "eval_method": col("evaluation method"),
-            "pbg_pct": col("epbg percentage", "pbg percentage"),
-            "mse_pref": col("mse purchase preference"),
-            "type_of_bid": col("type of bid"),
+            "exp_years":    col("years of past experience", "past experience required"),
+            "contract_per": col("contract period"),
+            "similar_cat":  col("similar category"),
+            "eval_method":  col("evaluation method"),
+            "pbg_pct":      col("epbg percentage", "pbg percentage"),
+            "mse_pref":     col("mse purchase preference"),
+            "mii_pref":     col("mii purchase preference"),
+            "type_of_bid":  col("type of bid"),
+            "doc_required": col("document required from seller"),
+            "past_exp":     col("past experience of similar"),
         }
 
         for row in ws.iter_rows(min_row=2, values_only=True):
@@ -175,74 +192,125 @@ def process_excel(filepath: str) -> List[Dict]:
 
             def cs(key): return str(cell(key) or "").strip()
 
-            brief = cs("brief")
-            cost_raw = cell("cost")
+            brief    = cs("brief")          # full text, no truncation
+            cost     = _to_num(cell("cost"))
             deadline = cs("deadline")
-            org = cs("org")
+            org      = cs("org")
             location = cs("location")
-            emd = cs("emd")
-            doc_fee = cs("doc_fee")
-            msme = cs("msme")
-            ref_no = cs("ref_no")
-            elig = cs("eligibility")
-            chklist = cs("checklist")
+            emd      = _to_num(cell("emd"))
+            doc_fee  = cs("doc_fee")
+            msme     = cs("msme")
+            ref_no   = cs("ref_no")
+            elig     = cs("eligibility")
+            chklist  = cs("checklist")      # full text, no truncation
 
-            try:
-                cost = float(str(cost_raw).replace(",", "")) if cost_raw else 0
-            except Exception:
-                cost = 0
-
+            cost_cr = round(cost / 1_00_00_000, 2) if cost else 0
             classification = classify_tender(brief, cost, elig, chklist)
             dl = days_left(deadline)
-            cost_cr = round(cost / 1_00_00_000, 2) if cost else 0
 
             tender = {
-                "t247_id": str(t247_id),
-                "ref_no": ref_no,
-                "brief": brief[:200],
-                "org_name": org,
-                "location": location,
-                "estimated_cost_raw": cost,
+                # ── Core identity ─────────────────────────────────
+                "t247_id":           str(t247_id),
+                "ref_no":            ref_no,
+                "tender_name":       brief,          # UI uses tender_name
+                "brief":             brief,          # also keep brief
+                # ── Organisation ─────────────────────────────────
+                "org_name":          org,
+                "organization":      org,
+                "location":          location,
+                "state":             _state_from_location(location),
+                # ── Financials ───────────────────────────────────
+                "estimated_cost":    cost,           # raw rupees — UI's fmtCr() converts
                 "estimated_cost_cr": cost_cr,
-                "deadline": deadline,
-                "days_left": dl,
-                "deadline_status": deadline_status(dl),
-                "doc_fee": doc_fee,
-                "emd": emd,
-                "msme_exemption": msme,
+                "emd":               emd,            # numeric
+                "tender_fee":        doc_fee,
+                "doc_fee":           doc_fee,
+                # ── Dates ────────────────────────────────────────
+                "deadline":              deadline,
+                "bid_submission_date":   deadline,   # alias used in analysis
+                "days_left":             dl,
+                "deadline_status":       deadline_status(dl),
+                # ── Eligibility ──────────────────────────────────
+                "msme_exempt":       msme,           # field name analysis code uses
+                "msme_exemption":    msme,
                 "startup_exemption": cs("startup"),
-                "quantity": cs("quantity"),
-                "eligibility": elig[:1000],
-                "checklist": chklist[:1000],
-                "is_gem": is_gem,
-                "verdict": classification["verdict"],
-                "verdict_color": classification["verdict_color"],
-                "reason": classification["reason"],
-                "bid_no_bid_done": False,
-                "status": "Identified",
-                "imported_at": datetime.now().isoformat(),
+                "quantity":          cs("quantity"),
+                "eligibility":       elig,           # full text for AI
+                # ── Documents ────────────────────────────────────
+                "checklist":         chklist,        # full text — analysis checklist tab
+                "checklist_raw":     chklist,        # alias
+                # ── Source ───────────────────────────────────────
+                "source":            source,
+                "tender_type":       source,
+                "is_gem":            is_gem,
+                # ── Verdict (rule-based, no API) ─────────────────
+                "verdict":           classification["verdict"],
+                "verdict_color":     classification["verdict_color"],
+                "reason":            classification["reason"],
+                "bid_no_bid_done":   False,
+                # ── Pipeline ─────────────────────────────────────
+                "stage":             "Identified",
+                "status":            "Identified",
+                "imported_at":       datetime.now().isoformat(),
             }
 
+            # ── GeM: structured fields + pre-built PQ (no AI needed) ─────────
             if is_gem:
+                tr  = cs("turnover_req")
+                exp = cs("exp_years")
+                cat = cs("similar_cat")
+                mse = cs("mse_pref")
+                mii = cs("mii_pref")
                 tender.update({
-                    "bid_opening_date": cs("bid_opening"),
-                    "bid_validity": cs("bid_validity"),
-                    "ministry": cs("ministry"),
-                    "department": cs("department"),
-                    "office": cs("office"),
-                    "turnover_required": cs("turnover_req"),
-                    "experience_years": cs("exp_years"),
-                    "contract_period": cs("contract_period"),
-                    "similar_category": cs("similar_cat"),
+                    "bid_opening_date":  cs("bid_opening"),
+                    "bid_validity":      cs("bid_validity"),
+                    "ministry":          cs("ministry"),
+                    "department":        cs("department"),
+                    "office":            cs("office"),
+                    "turnover_required": tr,
+                    "experience_years":  exp,
+                    "contract_period":   cs("contract_per"),
+                    "similar_category":  cat,
                     "evaluation_method": cs("eval_method"),
-                    "pbg_percentage": cs("pbg_pct"),
-                    "mse_preference": cs("mse_pref"),
-                    "type_of_bid": cs("type_of_bid"),
+                    "pbg_percentage":    cs("pbg_pct"),
+                    "mse_preference":    mse,
+                    "mii_preference":    mii,
+                    "type_of_bid":       cs("type_of_bid"),
+                    "doc_required":      cs("doc_required"),
+                    "past_exp_required": cs("past_exp"),
+                    # Ready-made PQ list from Excel — shown without AI call
+                    "pq_criteria_excel": _gem_pq(tr, exp, cat, mse, mii),
                 })
 
             all_tenders.append(tender)
 
     return all_tenders
+
+
+def _gem_pq(turnover, exp_years, similar_cat, mse_pref, mii_pref) -> list:
+    """Build structured PQ from GeM Excel fields — zero API cost."""
+    pq = []
+    if turnover:
+        pq.append({"criteria": f"Min. Average Annual Turnover: {turnover}",
+                   "clause_ref": "GeM Portal", "nascent_status": "Review",
+                   "nascent_remark": f"Required: {turnover}. Verify against Nascent financials."})
+    if exp_years:
+        pq.append({"criteria": f"Years of Past Experience (same/similar): {exp_years}",
+                   "clause_ref": "GeM Portal", "nascent_status": "Review",
+                   "nascent_remark": f"Required: {exp_years}. Check Nascent project history."})
+    if similar_cat:
+        pq.append({"criteria": f"Similar Category: {similar_cat}",
+                   "clause_ref": "GeM Portal", "nascent_status": "Review",
+                   "nascent_remark": "Verify Nascent's GeM category registration."})
+    if mse_pref and mse_pref.lower() not in ("", "no", "none"):
+        pq.append({"criteria": f"MSE Purchase Preference: {mse_pref}",
+                   "clause_ref": "GeM Portal", "nascent_status": "Met",
+                   "nascent_remark": "Nascent is MSME registered — eligible."})
+    if mii_pref and mii_pref.lower() not in ("", "no", "none"):
+        pq.append({"criteria": f"MII Purchase Preference: {mii_pref}",
+                   "clause_ref": "GeM Portal", "nascent_status": "Review",
+                   "nascent_remark": "Check MII compliance for this category."})
+    return pq
 
 def quick_classify(brief: str, cost: float = 0, eligibility: str = "") -> Dict:
     return classify_tender(brief, cost, eligibility, "")
