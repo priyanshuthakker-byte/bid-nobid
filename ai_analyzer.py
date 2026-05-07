@@ -29,6 +29,9 @@ CONFIG_PATH = Path(__file__).parent / "config.json"
 GEMINI_MODELS = [
     "gemini-2.0-flash",          # 15 RPM free — primary
     "gemini-2.0-flash-lite",     # 30 RPM free — fastest fallback
+    "gemini-1.5-flash",          # 15 RPM free — stable fallback
+    "gemini-1.5-flash-8b",       # 15 RPM free — small but works
+    "gemini-1.5-pro",            # 2 RPM free — slow but high quality, rarely rate-limited
 ]
 
 GROQ_MODELS = [
