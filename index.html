@@ -666,15 +666,14 @@ select option{background:var(--bg2)}
     <div id="dash-count" style="font-size:11px;color:var(--text3);margin-bottom:8px"></div>
     <div id="dash-sync-meta" style="font-size:11px;color:var(--text3);margin-bottom:6px"></div>
     <div id="dash-ops-meta" style="font-size:11px;color:var(--text3);margin-bottom:8px"></div>
-    <!-- Sort + Page controls -->
+    <!-- Filter + Page controls -->
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
-      <span style="font-size:11px;color:var(--text3)">Sort:</span>
-      <button class="fbtn active" id="sort-deadline" onclick="setSort('deadline')" style="font-size:11px;padding:3px 10px">⏰ Deadline</button>
-      <button class="fbtn" id="sort-value" onclick="setSort('value')" style="font-size:11px;padding:3px 10px">💰 Value</button>
-      <button class="fbtn" id="sort-verdict" onclick="setSort('verdict')" style="font-size:11px;padding:3px 10px">📊 Verdict</button>
-      <button class="fbtn" id="sort-org" onclick="setSort('org')" style="font-size:11px;padding:3px 10px">🏛 Org</button>
-      <button class="fbtn" id="sort-added" onclick="setSort('added')" style="font-size:11px;padding:3px 10px">🕐 Recent</button>
-      <span id="sort-dir-btn" onclick="toggleSortDir()" style="cursor:pointer;font-size:13px;color:var(--blue);padding:3px 6px;border:1px solid var(--border);border-radius:4px" title="Toggle asc/desc">↑</span>
+      <!-- Deadline date range -->
+      <span style="font-size:11px;color:var(--text3)">Deadline:</span>
+      <input type="date" id="af-date-from" onchange="renderDash()" title="From date" style="background:var(--bg3);border:1px solid var(--border);color:#fff;border-radius:4px;padding:2px 6px;font-size:11px;width:130px">
+      <span style="font-size:11px;color:var(--text3)">→</span>
+      <input type="date" id="af-date-to" onchange="renderDash()" title="To date" style="background:var(--bg3);border:1px solid var(--border);color:#fff;border-radius:4px;padding:2px 6px;font-size:11px;width:130px">
+      <button onclick="document.getElementById('af-date-from').value='';document.getElementById('af-date-to').value='';renderDash();" style="font-size:10px;padding:2px 7px;background:var(--bg4);border:1px solid var(--border);color:var(--text3);border-radius:4px;cursor:pointer">✕ Clear</button>
       <span style="margin-left:auto;font-size:11px;color:var(--text3)">Show:
         <select id="page-size-sel" onchange="renderDash()" style="background:var(--bg3);border:1px solid var(--border);color:#fff;border-radius:4px;padding:2px 5px;font-size:11px">
           <option value="25" selected>25</option><option value="50">50</option><option value="100">100</option><option value="200">200</option><option value="500">500</option>
@@ -690,7 +689,16 @@ select option{background:var(--bg2)}
     <div style="display:flex;gap:14px;min-width:0">
       <div class="table-wrap" id="dash-table-wrap" style="flex:1;min-width:0">
         <table>
-          <thead><tr><th>T247 ID</th><th>Brief / Org</th><th>Value</th><th>Deadline</th><th>Days</th><th>Verdict</th><th>Win%</th><th>Actions</th></tr></thead>
+          <thead><tr>
+            <th onclick="setSort('added')" id="sort-added" style="cursor:pointer;user-select:none;white-space:nowrap" title="Sort by recently added">T247 ID <span class="sort-ind" data-key="added"></span></th>
+            <th onclick="setSort('org')" id="sort-org" style="cursor:pointer;user-select:none" title="Sort by organisation">Brief / Org <span class="sort-ind" data-key="org"></span></th>
+            <th onclick="setSort('value')" id="sort-value" style="cursor:pointer;user-select:none;white-space:nowrap" title="Sort by value">Value <span class="sort-ind" data-key="value"></span></th>
+            <th onclick="setSort('deadline')" id="sort-deadline" style="cursor:pointer;user-select:none;white-space:nowrap;background:rgba(99,102,241,.12)" title="Sort by deadline">Deadline <span class="sort-ind" data-key="deadline">▲</span></th>
+            <th onclick="setSort('deadline')" style="cursor:pointer;user-select:none;white-space:nowrap" title="Sort by days left">Days</th>
+            <th onclick="setSort('verdict')" id="sort-verdict" style="cursor:pointer;user-select:none;white-space:nowrap" title="Sort by verdict">Verdict <span class="sort-ind" data-key="verdict"></span></th>
+            <th style="white-space:nowrap" title="Win probability based on profile keyword match">Win%</th>
+            <th>Actions</th>
+          </tr></thead>
           <tbody id="dash-table"><tr><td colspan="8" class="empty-state"><div class="empty-icon">📋</div>Loading tenders...</td></tr></tbody>
         </table>
       </div>
@@ -2351,11 +2359,15 @@ function setSort(key) {
   if (_sortKey === key) { _sortAsc = !_sortAsc; }
   else { _sortKey = key; _sortAsc = (key !== 'value'); }
   _currentPage = 0;
-  document.querySelectorAll('[id^="sort-"]').forEach(function(b){ b.classList.remove('active'); });
-  var btn = document.getElementById('sort-' + key);
-  if (btn) btn.classList.add('active');
-  var dirBtn = document.getElementById('sort-dir-btn');
-  if (dirBtn) dirBtn.textContent = _sortAsc ? '↑' : '↓';
+  // Update column header sort indicators
+  document.querySelectorAll('.sort-ind').forEach(function(el){
+    var k = el.getAttribute('data-key');
+    el.textContent = k === _sortKey ? (_sortAsc ? ' ▲' : ' ▼') : '';
+  });
+  // Highlight active column header
+  document.querySelectorAll('thead th').forEach(function(th){ th.style.background = ''; });
+  var activeId = document.getElementById('sort-' + key);
+  if (activeId) activeId.style.background = 'rgba(99,102,241,.12)';
   renderDash();
 }
 function toggleSortDir() { _sortAsc = !_sortAsc; _currentPage = 0; var d = document.getElementById('sort-dir-btn'); if(d) d.textContent = _sortAsc ? '↑' : '↓'; renderDash(); }
