@@ -72,8 +72,9 @@ def read_html(path: Path) -> tuple[str, dict]:
             return "", {}
 
 
-def read_pdf(path: Path, max_chars: int = 120_000) -> str:
-    """Read PDF — memory-safe: caps at max_chars, PyPDF2 primary (lighter than pdfplumber)."""
+def read_pdf(path: Path, max_chars: int = 80_000) -> str:
+    """Read PDF — memory-safe: caps at max_chars, PyPDF2 primary (lighter than pdfplumber).
+    80K chars per file; main.py MAX_CORPUS=200K caps total across all files."""
     text = ""
 
     # PyPDF2 primary — lighter memory footprint than pdfplumber

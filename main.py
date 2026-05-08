@@ -114,6 +114,12 @@ db_lock = _db_lock
 import time as _time
 _last_drive_restore = 0.0  # rate-limit Drive calls in load_db to once per minute
 
+# ── IN-MEMORY DB CACHE — eliminates repeated 20MB JSON parse on every request ──
+# load_db() was called 51+ times per request, each time reading & parsing the full file.
+# Cache invalidates only when file mtime changes (write always updates mtime).
+_db_cache: dict = {}
+_db_cache_mtime: float = 0.0
+
 # ── Background Job Store — file-based (survives OOM restarts) ──────────────
 JOBS_DIR = OUTPUT_DIR / "jobs"
 JOBS_DIR.mkdir(exist_ok=True, parents=True)
@@ -512,8 +518,8 @@ async def lifespan(app: FastAPI):
         while True:
             try:
                 if drive_available() and DB_FILE.exists():
-                    raw = DB_FILE.read_bytes()
-                    if len(raw) > 10 and json.loads(raw).get("tenders"):
+                    # Use cached DB to check tender count — no re-parse
+                    if _db_cache.get("tenders"):
                         save_to_drive(DB_FILE)
             except Exception as _pe:
                 print(f"⚠️ Periodic Drive sync error: {_pe}")
@@ -547,28 +553,43 @@ app.add_middleware(
 
 # ── DB helpers ───────────────────────────────────────────────────────────────
 def load_db() -> dict:
-    global _last_drive_restore
-    # Fast path: local disk has data
+    """Return parsed DB dict. Uses in-memory cache keyed by file mtime —
+    avoids re-parsing 20MB JSON on every one of the 51+ calls per request."""
+    global _last_drive_restore, _db_cache, _db_cache_mtime
     with _db_lock:
+        # ── Cache hit: file unchanged since last parse ──────────────────────
         if DB_FILE.exists():
             try:
-                raw = DB_FILE.read_text(encoding="utf-8")
-                parsed = json.loads(raw)
-                if parsed.get("tenders"):
-                    return parsed
+                mtime = DB_FILE.stat().st_mtime
+                if mtime == _db_cache_mtime and _db_cache.get("tenders"):
+                    return _db_cache   # 🟢 zero parse cost — return shared ref
             except Exception:
                 pass
-    # Slow path: Drive restore — rate-limited to once per 60s to stop log spam
+        # ── Cache miss: (re)parse from disk ────────────────────────────────
+        if DB_FILE.exists():
+            try:
+                raw = DB_FILE.read_bytes()
+                parsed = json.loads(raw)
+                if parsed.get("tenders"):
+                    _db_cache = parsed
+                    _db_cache_mtime = DB_FILE.stat().st_mtime
+                    return _db_cache
+            except Exception:
+                pass
+    # Slow path: Drive restore — rate-limited to once per 60s
     now = _time.time()
     if drive_available() and (now - _last_drive_restore) > 60.0:
         _last_drive_restore = now
         try:
             DB_FILE.parent.mkdir(exist_ok=True, parents=True)
             if load_from_drive(DB_FILE):
-                data = json.loads(DB_FILE.read_text(encoding="utf-8"))
+                data = json.loads(DB_FILE.read_bytes())
                 if data.get("tenders"):
                     print(f"🔄 load_db: restored {len(data['tenders'])} tenders from Drive")
-                    return data
+                    with _db_lock:
+                        _db_cache = data
+                        _db_cache_mtime = DB_FILE.stat().st_mtime
+                    return _db_cache
         except Exception:
             pass
     return {"tenders": {}}
@@ -591,14 +612,20 @@ def _drive_save_bg(db_snapshot_bytes: bytes, tender_count: int):
         _drive_save_lock.release()
 
 def save_db(db: dict):
-    # 1. Write to disk synchronously (fast — always succeeds)
-    db_text = json.dumps(db, indent=2, default=str)
+    global _db_cache, _db_cache_mtime
+    # 1. Write compact JSON to disk (no indent = ~30% smaller, faster parse)
+    db_bytes = json.dumps(db, separators=(',', ':'), default=str).encode("utf-8")
     with _db_lock:
         DB_FILE.parent.mkdir(exist_ok=True, parents=True)
-        DB_FILE.write_text(db_text, encoding="utf-8")
+        DB_FILE.write_bytes(db_bytes)
+        # Update in-memory cache so next load_db() call costs zero
+        _db_cache = db
+        try:
+            _db_cache_mtime = DB_FILE.stat().st_mtime
+        except Exception:
+            _db_cache_mtime = _time.time()
     # 2. Upload to Drive in background — never blocks analysis or API calls
     if drive_available():
-        db_bytes = db_text.encode("utf-8")
         t_count = len(db.get("tenders", {}))
         threading.Thread(
             target=_drive_save_bg,
@@ -1905,6 +1932,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 extract_all_zips(extract_dir)
             else:
                 shutil.copy2(dest, extract_dir / fname)
+        del file_contents  # free PDF bytes — already on disk
 
         doc_files = []
         for ext in ["*.pdf", "*.docx", "*.doc", "*.txt", "*.html", "*.htm", "*.xlsx", "*.xls"]:
@@ -1972,7 +2000,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
 
         _set_job(job_id, progress="Reading full text…", step=1)
         all_text = ""
-        MAX_CORPUS = 350_000  # ~350KB — keeps RAM under 512MB on Render free tier
+        MAX_CORPUS = 200_000  # ~200KB — Render 512MB hard limit; Gemini needs far less
         for f in sorted(doc_files, key=lambda x: (0 if any(k in x.name.lower() for k in ["rfp","nit","tender","bid"]) else 1 if any(k in x.name.lower() for k in ["corrigendum","addendum"]) else 2)):
             if len(all_text) >= MAX_CORPUS:
                 break
@@ -2191,7 +2219,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 tender_data["ai_warning"] = f"Rule-based analysis error: {_re}"
                 tender_data["analysis_mode"] = "no_ai"
 
-        raw_text_preview = all_text[:20000]
+        raw_text_preview = all_text[:5000]   # chatbot only needs first 5K — was 20K
         del all_text  # free corpus memory before eligibility check
         _set_job(job_id, progress="Checking eligibility…", step=6)
         checker = NascentChecker()
@@ -2242,7 +2270,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 "notes": tender_data.get("notes", []),
                 "overall_verdict": tender_data.get("overall_verdict", {}),
                 "prebid_queries": tender_data.get("prebid_queries", []),
-                "raw_text": raw_text_preview,
+                "raw_text": raw_text_preview,   # 5K preview for chatbot only
                 "prebid_passed": passed,
                 "scope_sections": tender_data.get("scope_sections", []),
                 "tq_total_marks": tender_data.get("tq_total_marks"),
