@@ -635,11 +635,11 @@ select option{background:var(--bg2)}
         </div>
         <div>
           <label style="font-size:10px;color:var(--text3);display:block;margin-bottom:4px">CLOSING DATE FROM</label>
-          <input type="date" id="af-date-from" oninput="renderDash()" style="width:100%;padding:6px 8px;border-radius:6px;background:var(--bg4);border:1px solid var(--border);color:#fff;font-size:12px">
+          <input type="date" id="afs-date-from" oninput="renderDash()" style="width:100%;padding:6px 8px;border-radius:6px;background:var(--bg4);border:1px solid var(--border);color:#fff;font-size:12px">
         </div>
         <div>
           <label style="font-size:10px;color:var(--text3);display:block;margin-bottom:4px">CLOSING DATE TO</label>
-          <input type="date" id="af-date-to" oninput="renderDash()" style="width:100%;padding:6px 8px;border-radius:6px;background:var(--bg4);border:1px solid var(--border);color:#fff;font-size:12px">
+          <input type="date" id="afs-date-to" oninput="renderDash()" style="width:100%;padding:6px 8px;border-radius:6px;background:var(--bg4);border:1px solid var(--border);color:#fff;font-size:12px">
         </div>
       </div>
       <!-- Checkboxes row -->
@@ -758,7 +758,7 @@ select option{background:var(--bg2)}
       <div class="row">
         <div>
           <label>T247 ID (links result to dashboard)</label>
-          <input type="text" id="an-tid" placeholder="e.g. 97290989">
+          <input type="text" id="an-tid" placeholder="e.g. 97290989" onchange="(function(v){if(v){var t=allTenders.find(function(x){return x.t247_id===v.trim();});if(t)preloadTenderData(t);}})(this.value)" onblur="(function(v){if(v){var t=allTenders.find(function(x){return x.t247_id===v.trim();});if(t)preloadTenderData(t);}})(this.value)">
         </div>
       </div>
       <label style="margin-top:12px">Documents (ZIP, PDF, DOCX — multiple allowed)</label>
@@ -2458,12 +2458,30 @@ function toggleAdvSearch() {
 }
 function resetAdvSearch() {
   ['af-state','af-city','af-portal','af-ownership'].forEach(id => { var el=document.getElementById(id); if(el) el.value=''; });
-  ['af-val-min','af-val-max','af-date-from','af-date-to'].forEach(id => { var el=document.getElementById(id); if(el) el.value=''; });
+  ['af-val-min','af-val-max','af-date-from','af-date-to','afs-date-from','afs-date-to'].forEach(id => { var el=document.getElementById(id); if(el) el.value=''; });
   ['af-gem','af-non-gem','af-msme','af-boq','af-ai','af-starred2','af-hide-closed'].forEach(id => { var el=document.getElementById(id); if(el) el.checked=false; });
   renderDash();
 }
 function _afVal(id) { var el=document.getElementById(id); return el ? el.value.trim() : ''; }
 function _afChk(id) { var el=document.getElementById(id); return el ? el.checked : false; }
+function _parseDeadline(raw) {
+  // Converts any deadline string to YYYY-MM-DD for comparison with date inputs.
+  // Handles: DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD, DD Mon YYYY, DD/MM/YY
+  var s = (raw || '').split(' ')[0].trim();
+  if (!s) return null;
+  // Already YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  // DD/MM/YYYY or DD-MM-YYYY
+  var m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    var yr = m[3].length === 2 ? '20' + m[3] : m[3];
+    return yr + '-' + m[2].padStart(2,'0') + '-' + m[1].padStart(2,'0');
+  }
+  // Try native Date parse as last resort (handles "15 Jun 2025" etc.)
+  var d = new Date(raw);
+  if (!isNaN(d.getTime())) return d.toISOString().slice(0,10);
+  return null;
+}
 
 function _populateAdvDropdowns(tenders) {
   // Extract unique states, cities, portals
@@ -2508,8 +2526,8 @@ function renderDash() {
   var afOwn     = _afVal('af-ownership');
   var afValMin  = parseFloat(_afVal('af-val-min')) || 0;
   var afValMax  = parseFloat(_afVal('af-val-max')) || 0;
-  var afDateFrom= _afVal('af-date-from');
-  var afDateTo  = _afVal('af-date-to');
+  var afDateFrom= _afVal('af-date-from') || _afVal('afs-date-from');
+  var afDateTo  = _afVal('af-date-to')   || _afVal('afs-date-to');
   var afGem     = _afChk('af-gem');
   var afNonGem  = _afChk('af-non-gem');
   var afMsme    = _afChk('af-msme');
@@ -2550,14 +2568,9 @@ function renderDash() {
     if (afValMin && val < afValMin) return false;
     if (afValMax && val > afValMax) return false;
 
-    // Date range (compare deadline string)
+    // Date range — parse deadline to YYYY-MM-DD for comparison
     if (afDateFrom || afDateTo) {
-      var dlStr = (t.deadline || '').split(' ')[0];
-      var dlDate = null;
-      for (var fmt of [/(\d{2})-(\d{2})-(\d{4})/, /(\d{4})-(\d{2})-(\d{2})/]) {
-        var m = dlStr.match(fmt);
-        if (m) { dlDate = m[0].includes('-') && m[0].length === 10 ? dlStr : m[3]+'-'+m[2]+'-'+m[1]; break; }
-      }
+      var dlDate = _parseDeadline(t.deadline || '');
       if (dlDate) {
         if (afDateFrom && dlDate < afDateFrom) return false;
         if (afDateTo   && dlDate > afDateTo)   return false;
