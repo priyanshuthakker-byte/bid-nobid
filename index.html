@@ -842,6 +842,7 @@ select option{background:var(--bg2)}
           <div class="an-tab" onclick="switchAnTab('action')">Action Plan <span class="an-tab-badge" id="tab-badge-action">0</span></div>
           <div class="an-tab" onclick="switchAnTab('checklist')">Checklist <span class="an-tab-badge" id="tab-badge-checklist">0</span></div>
           <div class="an-tab" onclick="switchAnTab('scope')">Scope</div>
+          <div class="an-tab" onclick="switchAnTab('schedule')">Schedule <span class="an-tab-badge" id="tab-badge-schedule"></span></div>
           <div class="an-tab" onclick="switchAnTab('snapshot')">Details</div>
           <div class="an-tab" onclick="switchAnTab('report')">Report</div>
         </div>
@@ -910,6 +911,26 @@ select option{background:var(--bg2)}
             <div id="res-payment-body"></div>
             <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;margin:16px 0 8px;font-weight:600">Penalty / LD Clauses</div>
             <div id="res-penalty-body"></div>
+          </div>
+          <!-- Schedule Tab -->
+          <div class="an-tabpanel" id="anpanel-schedule">
+            <div id="res-extract-badge" style="display:none;font-size:11px;background:rgba(99,102,241,.15);color:#a5b4fc;border:1px solid rgba(99,102,241,.3);border-radius:6px;padding:6px 12px;margin-bottom:12px;margin-top:8px"></div>
+            <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600;margin:4px 0 8px">Work Schedule</div>
+            <div style="overflow-x:auto">
+              <table class="crit-table">
+                <thead><tr><th style="width:36px">#</th><th>Activity / Deliverable</th><th style="width:120px">Duration</th><th style="width:140px">Timeline / Date</th></tr></thead>
+                <tbody id="res-schedule-body"><tr><td colspan="4" class="empty-state">No work schedule extracted yet. Upload tender PDF for automatic extraction.</td></tr></tbody>
+              </table>
+            </div>
+            <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600;margin:20px 0 8px">Payment Schedule</div>
+            <div style="overflow-x:auto">
+              <table class="crit-table">
+                <thead><tr><th style="width:36px">#</th><th>Milestone</th><th style="width:90px">%</th><th style="width:110px">Amount</th><th>Condition / Remarks</th></tr></thead>
+                <tbody id="res-sched-pay-body"><tr><td colspan="5" class="empty-state">No payment schedule extracted yet.</td></tr></tbody>
+              </table>
+            </div>
+            <div style="font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600;margin:20px 0 8px">Analyst Flags</div>
+            <div id="res-analyst-flags"><div class="empty-state" style="font-size:12px">No flags raised.</div></div>
           </div>
           <!-- Checklist Tab -->
           <div class="an-tabpanel" id="anpanel-checklist">
@@ -2672,6 +2693,163 @@ function setCtxAndAnalyse(tid, brief) {
   banner.style.display = 'flex';
   document.getElementById('ctx-id').textContent = tid;
   document.getElementById('ctx-brief').textContent = brief;
+  // Pre-load all available Excel/DB data immediately — no API needed
+  var t = allTenders.find(function(x){ return x.t247_id === tid; });
+  if (t) preloadTenderData(t);
+}
+
+// ────────────────────────────────────────────
+// PRE-LOAD TENDER DATA (items 1-5)
+// Populates all Tender Analyst tabs from Excel/DB data without any AI call.
+// After AI analysis completes, showAnalysisResult() overlays AI-enriched data.
+// ────────────────────────────────────────────
+function preloadTenderData(t) {
+  if (!t) return;
+  var wrap = document.getElementById('an-result-wrap');
+  if (!wrap) return;
+  wrap.style.display = 'block';
+
+  // ── 1. Details/Snapshot tab — pre-fill from Excel DB ──
+  var snapRows = [
+    ['T247 ID', t.t247_id],
+    ['Tender Name', t.tender_name || t.brief],
+    ['Organisation', t.org_name],
+    ['Source', t.source],
+    ['State', t.state],
+    ['Category', t.category],
+    ['Est. Cost', t.estimated_cost_cr ? 'Rs. ' + t.estimated_cost_cr + ' Cr' : t.estimated_cost],
+    ['EMD', t.emd_value ? 'Rs. ' + t.emd_value : t.emd],
+    ['Tender Fee', t.tender_fee],
+    ['Submission Deadline', t.deadline],
+    ['Opening Date', t.opening_date],
+    ['Validity (days)', t.bid_validity],
+    ['Contract Period', t.contract_period],
+    ['MSME Exempt', t.msme_exempt],
+    ['Startup Exempt', t.startup_exempt],
+    ['PBG %', t.pbg_percent != null ? t.pbg_percent + '%' : null],
+    ['JV Allowed', t.jv_allowed],
+    ['Type', t.is_gem ? 'GeM Tender' : 'Non-GeM'],
+    ['Quantity', t.quantity],
+    ['Ref No', t.ref_no],
+  ];
+  var snapEl = document.getElementById('res-snapshot-body');
+  if (snapEl) {
+    var html = snapRows
+      .filter(function(r){ var v = r[1]; return v !== null && v !== undefined && String(v).trim() && String(v).trim() !== 'nan'; })
+      .map(function(r){ return '<tr><td style="color:var(--text3);white-space:nowrap">' + r[0] + '</td><td style="color:#fff">' + r[1] + '</td></tr>'; })
+      .join('');
+    if (html) snapEl.innerHTML = html + '<tr><td colspan="2" style="font-size:10px;color:var(--text3);padding-top:8px;font-style:italic">⚙ Pre-loaded from Excel — AI analysis will enrich with full tender document details</td></tr>';
+  }
+
+  // ── 2. KPI row — fill from Excel fields ──
+  var kpiEl = document.getElementById('res-kpi-row');
+  if (kpiEl) {
+    var kpis = [
+      [t.estimated_cost_cr ? 'Rs. ' + t.estimated_cost_cr + ' Cr' : (t.estimated_cost || ''), 'Est. Cost'],
+      [t.emd_value ? 'Rs. ' + t.emd_value : (t.emd || ''), 'EMD'],
+      [t.deadline || '', 'Deadline'],
+    ].filter(function(k){ return k[0] && k[0].trim(); });
+    if (kpis.length) {
+      kpiEl.innerHTML = kpis.map(function(k){
+        return '<div class="verdict-kpi"><div class="kv">' + k[0] + '</div><div class="kl">' + k[1] + '</div></div>';
+      }).join('');
+    }
+  }
+
+  // ── 3. Verdict bar — show placeholder until AI runs ──
+  var bar = document.getElementById('res-verdict-bar');
+  var stamp = document.getElementById('res-verdict-stamp');
+  var conf = document.getElementById('res-conf');
+  var reason = document.getElementById('res-reason');
+  var badge = document.getElementById('res-ai-badge');
+  // Only update verdict bar if no real AI verdict exists yet (stamp shows — or is empty)
+  var stampTxt = stamp ? stamp.textContent.trim() : '';
+  var noVerdict = !stampTxt || stampTxt === '—' || stampTxt === 'PENDING';
+  if (bar && noVerdict) {
+    bar.className = 'verdict-bar REVIEW';
+    if (stamp) { stamp.className = 'verdict-stamp-big REVIEW'; stamp.textContent = 'PENDING'; }
+  }
+  if (conf && (!conf.textContent || conf.textContent === 'Upload document to run AI analysis')) {
+    conf.textContent = 'Upload document → Run Analysis for verdict';
+  }
+  if (reason && !reason.textContent) reason.textContent = t.brief || '';
+  if (badge) {
+    badge.textContent = '⚙ Excel Data Loaded';
+    badge.style.background = 'rgba(99,102,241,.15)';
+    badge.style.color = '#a5b4fc';
+  }
+
+  // ── 4. PQ Tab — pre-populate from pq_criteria_excel (GeM tenders) ──
+  var pq = t.pq_criteria_excel || [];
+  var pqBodyEl = document.getElementById('res-pq-body');
+  var pqBadgeEl = document.getElementById('tab-badge-pq');
+  var pqSumEl = document.getElementById('res-pq-summary');
+  if (pqBodyEl && pq.length) {
+    var pqMet = pq.filter(function(c){ return (c.nascent_status||c.status||'').toUpperCase() === 'MET'; }).length;
+    var pqCond = pq.filter(function(c){ return (c.nascent_status||c.status||'').toUpperCase() === 'CONDITIONAL'; }).length;
+    var pqFail = pq.filter(function(c){ var s=(c.nascent_status||c.status||'').toUpperCase(); return s==='NOT-MET'||s==='NOT MET'; }).length;
+    if (pqBadgeEl) pqBadgeEl.textContent = pq.length;
+    if (pqSumEl) pqSumEl.innerHTML =
+      '<span style="color:var(--green)">✓ ' + pqMet + ' Met</span>' +
+      '<span style="color:var(--amber)">⚠ ' + pqCond + ' Conditional</span>' +
+      '<span style="color:var(--red)">✗ ' + pqFail + ' Not Met</span>' +
+      '<span style="font-size:10px;color:var(--text3);margin-left:8px">(GeM Excel data — AI will re-verify)</span>';
+    pqBodyEl.innerHTML = pq.map(function(c, i){ return _critRow(i+1, c); }).join('');
+  } else if (pqBodyEl && !pq.length) {
+    pqBodyEl.innerHTML = '<tr><td colspan="6" class="empty-state">Upload tender document to extract PQ criteria via AI.' +
+      (t.is_gem ? '' : '<br><span style="font-size:11px;color:var(--text3)">GeM tenders show Excel PQ data without AI.</span>') + '</td></tr>';
+  }
+
+  // ── 5. Checklist Tab — parse checklist_raw from Excel as bullet list ──
+  var clEl = document.getElementById('res-checklist-body');
+  var clBadge = document.getElementById('tab-badge-checklist');
+  var raw = t.checklist_raw || t.checklist || '';
+  if (clEl && raw && String(raw).trim().length > 5) {
+    // Parse newline/semicolon/number-separated items
+    var lines = String(raw)
+      .split(/\n|;|\r/)
+      .map(function(l){ return l.replace(/^\s*[\d]+[\.\)]\s*/, '').trim(); })
+      .filter(function(l){ return l.length > 3; });
+    if (clBadge) clBadge.textContent = lines.length;
+    var mandatory = lines.filter(function(l){ return /compulsory|mandatory|must|required/i.test(l); });
+    var rest = lines.filter(function(l){ return !(/compulsory|mandatory|must|required/i.test(l)); });
+    var clHtml = '';
+    if (mandatory.length) {
+      clHtml += '<div style="font-size:11px;color:var(--green);text-transform:uppercase;letter-spacing:.5px;font-weight:600;margin-bottom:8px">Mandatory Items</div>';
+      clHtml += mandatory.map(function(l){
+        return '<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid var(--border2)">' +
+          '<span style="color:var(--green);flex-shrink:0">✓</span>' +
+          '<span style="font-size:12.5px;color:var(--text2)">' + l + '</span></div>';
+      }).join('');
+    }
+    if (rest.length) {
+      if (mandatory.length) clHtml += '<div style="margin-top:12px;font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.5px;font-weight:600;margin-bottom:8px">Other Items</div>';
+      clHtml += rest.map(function(l){
+        return '<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid var(--border2)">' +
+          '<span style="color:var(--blue);flex-shrink:0">•</span>' +
+          '<span style="font-size:12.5px;color:var(--text2)">' + l + '</span></div>';
+      }).join('');
+    }
+    clHtml += '<div style="font-size:10px;color:var(--text3);margin-top:10px;font-style:italic">Source: Excel checklist_raw — verify against original tender document</div>';
+    clEl.innerHTML = clHtml;
+  } else if (clEl) {
+    clEl.innerHTML = '<div class="empty-state">No checklist data in Excel. Upload tender document for AI-extracted checklist.</div>';
+  }
+
+  // ── TQ Tab — placeholder when no AI ──
+  var tqEl = document.getElementById('res-tq-body');
+  var tqBadge = document.getElementById('tab-badge-tq');
+  if (tqEl && (!tqEl.innerHTML || tqEl.innerHTML.includes('empty-state'))) {
+    tqEl.innerHTML = '<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--text3)">' +
+      '<div style="font-size:14px;margin-bottom:8px">📄 TQ criteria require full tender document</div>' +
+      '<div style="font-size:12px;color:var(--text3)">Upload the RFP/tender PDF and run AI analysis to extract TQ marks and Nascent score.<br>' +
+      'Rule-based scoring is not possible without reading the actual technical evaluation matrix.</div>' +
+      '</td></tr>';
+    if (tqBadge) tqBadge.textContent = '';
+  }
+
+  // Switch to Details tab so user immediately sees the pre-loaded data
+  switchAnTab('snapshot');
 }
 function clearCtx() {
   currentTenderId = '';
@@ -3039,7 +3217,7 @@ async function pollAnalysis(jobId) {
 // ANALYST TABS
 // ────────────────────────────────────────────
 function switchAnTab(name) {
-  var names = ['pq','tq','assessment','action','checklist','scope','snapshot','report'];
+  var names = ['pq','tq','assessment','action','checklist','scope','schedule','snapshot','report'];
   document.querySelectorAll('#res-tabs .an-tab').forEach((el, i) => {
     el.classList.toggle('active', names[i] === name);
   });
@@ -3332,6 +3510,83 @@ function showAnalysisResult(d) {
     penhtml = '<div style="font-size:12px;color:var(--text3);padding:8px 0">No penalty clauses extracted.</div>';
   }
   document.getElementById('res-penalty-body').innerHTML = penhtml;
+
+  // ── Schedule Tab ──
+  var workSched = td.work_schedule || [];
+  var schedBadge = document.getElementById('tab-badge-schedule');
+  var schedBody = document.getElementById('res-schedule-body');
+  if (schedBody) {
+    if (workSched.length) {
+      if (schedBadge) schedBadge.textContent = workSched.length;
+      schedBody.innerHTML = workSched.map(function(r, i) {
+        var isTotal = (r.sl_no || '').toString().toUpperCase() === 'TOTAL';
+        var rowStyle = isTotal ? 'font-weight:700;color:#fff;background:rgba(99,102,241,.08)' : '';
+        return '<tr style="' + rowStyle + '">' +
+          '<td style="color:var(--text3);font-size:11px">' + (r.sl_no || (i+1)) + '</td>' +
+          '<td style="color:#fff;font-size:12.5px">' + (r.activity || r.deliverable || '—') + '</td>' +
+          '<td style="color:var(--blue);font-size:12px;white-space:nowrap">' + (r.duration || '—') + '</td>' +
+          '<td style="color:var(--text2);font-size:12px">' + (r.timeline || r.date || '—') + '</td>' +
+          '</tr>';
+      }).join('');
+    } else {
+      schedBody.innerHTML = '<tr><td colspan="4" class="empty-state">No work schedule table found in document. AI extraction may add it.</td></tr>';
+    }
+  }
+  // Payment schedule in schedule tab (table-extracted version with full columns)
+  var schedPayBody = document.getElementById('res-sched-pay-body');
+  if (schedPayBody) {
+    var payList = td.payment_terms || td.payment_schedule || [];
+    if (payList.length) {
+      schedPayBody.innerHTML = payList.map(function(p, i) {
+        return '<tr>' +
+          '<td style="color:var(--text3);font-size:11px">' + (i+1) + '</td>' +
+          '<td style="color:#fff;font-size:12.5px">' + (p.milestone || p.event || p.stage || '—') + '</td>' +
+          '<td style="color:var(--green);font-weight:600">' + (p.percentage || p.percent || '—') + '</td>' +
+          '<td style="color:var(--blue);font-size:12px">' + (p.amount || '—') + '</td>' +
+          '<td style="color:var(--text2);font-size:12px">' + (p.condition || p.details || '') + '</td>' +
+          '</tr>';
+      }).join('');
+    } else {
+      schedPayBody.innerHTML = '<tr><td colspan="5" class="empty-state">No payment schedule extracted. Check tender RFP payment section.</td></tr>';
+    }
+  }
+  // Extraction quality badge
+  var qualityBadge = document.getElementById('res-extract-badge');
+  if (qualityBadge) {
+    var qual = d.table_extraction_quality || td._table_extraction_quality || 0;
+    if (qual > 0) {
+      qualityBadge.style.display = 'block';
+      var qualIcon = qual >= 75 ? '✓' : qual >= 50 ? '⚙' : '⚠';
+      var qualColor = qual >= 75 ? '#4ade80' : qual >= 50 ? '#a5b4fc' : '#fbbf24';
+      qualityBadge.style.color = qualColor;
+      qualityBadge.textContent = qualIcon + ' Rule-based table extraction: ' + qual + '% — ' +
+        (qual >= 75 ? 'Most tables found without AI' :
+         qual >= 50 ? 'Partial extraction — AI filled the rest' :
+         'Few tables structured — AI did most extraction');
+    }
+  }
+  // Analyst flags (from table extractor notes + AI notes combined)
+  var flagsEl = document.getElementById('res-analyst-flags');
+  if (flagsEl) {
+    var flags = (td.notes || []).concat(td._extractor_notes || []);
+    // Add POA expiry flag if present in profile context
+    if (String(td.org_name || '').toLowerCase().includes('nascent') ||
+        String(td.tender_name || '').toLowerCase().includes('nascent')) {
+      flags.push('Check POA validity — Nascent POA expires March 2026. Renew before submission.');
+    }
+    if (flags.length) {
+      flagsEl.innerHTML = flags.map(function(f) {
+        var txt = typeof f === 'string' ? f : (f.title || f.detail || JSON.stringify(f));
+        var isWarn = /warn|expire|missing|not found|scanned|error/i.test(txt);
+        var col = isWarn ? '#fbbf24' : 'var(--text3)';
+        return '<div style="display:flex;gap:8px;padding:6px 0;border-bottom:1px solid var(--border2)">' +
+          '<span style="color:' + col + ';flex-shrink:0">' + (isWarn ? '⚠' : '•') + '</span>' +
+          '<span style="font-size:12px;color:var(--text2)">' + txt + '</span></div>';
+      }).join('');
+    } else {
+      flagsEl.innerHTML = '<div class="empty-state" style="font-size:12px">No flags raised.</div>';
+    }
+  }
 
   // ── Checklist Tab ──
   // Accept both AI format (submission_checklist) and rule-based format (checklist)

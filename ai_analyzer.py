@@ -41,6 +41,38 @@ GROQ_MODELS = [
 ]
 
 # ─────────────────────────────────────────
+# PER-KEY COOLDOWN (in-memory, resets on restart)
+# When a key exhausts ALL models (all 429), mark it cooling for 60 min.
+# Prevents 30-call waste cascade (6 keys × 5 models × 5s each = 2.5 min wasted).
+# ─────────────────────────────────────────
+import time as _time_module
+
+_key_cooldown: Dict[str, float] = {}   # key_hash → epoch-time when cooling ends
+KEY_COOLDOWN_SECS = 3600               # 60 minutes
+
+
+def _key_hash(api_key: str) -> str:
+    """Short hash of key for dict lookup — never logs the full key"""
+    return api_key[-8:] if api_key else ""
+
+
+def _is_key_cooling(api_key: str) -> bool:
+    h = _key_hash(api_key)
+    until = _key_cooldown.get(h, 0)
+    if until and _time_module.time() < until:
+        remaining = int(until - _time_module.time())
+        logger.info(f"Key …{h} in cooldown for {remaining//60}m {remaining%60}s more — skipping")
+        return True
+    return False
+
+
+def _mark_key_cooling(api_key: str):
+    h = _key_hash(api_key)
+    _key_cooldown[h] = _time_module.time() + KEY_COOLDOWN_SECS
+    logger.warning(f"Key …{h} all models exhausted — cooling for {KEY_COOLDOWN_SECS//60} min")
+
+
+# ─────────────────────────────────────────
 # CONFIG
 # ─────────────────────────────────────────
 
@@ -194,8 +226,10 @@ MET (mark GREEN):
 # ─────────────────────────────────────────
 
 def call_gemini(prompt: str, api_key: str) -> str:
-    """Try each free model in order — if one is quota-exceeded, move to next"""
+    """Try each free model in order — if one is quota-exceeded, move to next.
+    Raises AllModels429 when EVERY model returned 429 so caller can mark cooldown."""
     last_error = None
+    all_429 = True   # becomes False if any model gives non-429 failure
     for model in GEMINI_MODELS:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -230,20 +264,27 @@ def call_gemini(prompt: str, api_key: str) -> str:
                 continue
             elif e.code in [503, 500, 404, 400]:
                 logger.warning(f"Model {model} unavailable ({e.code}) — trying next")
+                all_429 = False   # non-429 failure — key itself not quota-exhausted
                 last_error = e
                 continue
             else:
+                all_429 = False
                 raise e
         except Exception as e:
+            all_429 = False
             last_error = e
             logger.warning(f"Model {model} failed: {e} — trying next")
             continue
 
-    raise Exception(
+    # Signal to caller whether every model hit 429 (key truly quota-exhausted)
+    exc_msg = (
         "All configured Gemini models failed (rate-limited, unavailable, or invalid key). "
         "Add a fresh Gemini API key in Settings, or configure Groq fallback. "
         f"Last error: {last_error}"
     )
+    exc = Exception(exc_msg)
+    exc.all_429 = all_429   # type: ignore[attr-defined]
+    raise exc
 
 
 def call_groq(prompt: str, groq_key: str) -> str:
@@ -654,11 +695,15 @@ def analyze_with_gemini(full_text: str,
         except Exception:
             pass
 
-    # Try each Gemini key in order — wait between keys to avoid RPM cascade
-    for key_idx, api_key in enumerate(all_keys):
+    # Try each Gemini key in order — skip cooling keys, wait between non-cooling keys
+    active_keys = [k for k in all_keys if not _is_key_cooling(k)]
+    if not active_keys:
+        logger.warning("All Gemini keys in cooldown — skipping to Groq/rule-based fallback")
+
+    for key_idx, api_key in enumerate(active_keys):
         if key_idx > 0:
             import time as _tw; _tw.sleep(15)  # 15s gap prevents RPM cascade across keys
-        logger.info(f"Trying Gemini API key {key_idx + 1}/{len(all_keys)}")
+        logger.info(f"Trying Gemini API key {key_idx + 1}/{len(active_keys)}")
         try:
             response_text = call_gemini(prompt, api_key)
             result = clean_json(response_text)
@@ -703,6 +748,9 @@ def analyze_with_gemini(full_text: str,
 
         except Exception as e:
             logger.error(f"Gemini failed on key {key_idx + 1}: {e}")
+            # Mark key as cooling if all models returned 429 for this key
+            if getattr(e, "all_429", False):
+                _mark_key_cooling(api_key)
             if "quota" in str(e).lower() or "429" in str(e) or "All Gemini" in str(e):
                 continue
             # Network/timeout errors — try next key too

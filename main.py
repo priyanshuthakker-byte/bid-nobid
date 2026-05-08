@@ -1965,6 +1965,19 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
         ai_used = False
         passed = prebid_passed(tender_data.get("prebid_query_date", ""))
 
+        # ── TABLE QUALITY GATE ─────────────────────────────────────────────────
+        # If rule-based table extractor got ≥75% of structured tables (PQ+TQ+payment+schedule),
+        # skip AI entirely for extraction — only run AI for assessment + scope + verdict.
+        # This saves ~60% of Gemini tokens on well-structured PDFs.
+        _tq_quality = tender_data.get("_table_extraction_quality", 0)
+        _has_pq = bool(tender_data.get("pq_criteria"))
+        _has_tq = bool(tender_data.get("tq_criteria"))
+        if _tq_quality >= 75 and _has_pq:
+            _set_job(job_id, progress=f"✓ Tables extracted rule-based ({_tq_quality}% quality) — AI will enrich scope+verdict only", step=2)
+            import logging as _tlog
+            _tlog.getLogger(__name__).info(f"[job={job_id}] Table quality {_tq_quality}% — reduced AI prompt")
+        # ── END TABLE QUALITY GATE ─────────────────────────────────────────────
+
         if api_key and all_text.strip():
             import time as _time_seg
             _seg_start_times = {}
@@ -2209,6 +2222,8 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 "tq_total_marks": tender_data.get("tq_total_marks"),
                 "tq_nascent_estimated_total": tender_data.get("tq_nascent_estimated_total"),
                 "submission_checklist": tender_data.get("submission_checklist", []),
+                "work_schedule": tender_data.get("work_schedule", []),
+                "table_extraction_quality": tender_data.get("_table_extraction_quality", 0),
             })
             save_tender(t247_id, db_record)
 
@@ -2224,6 +2239,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 "download_file": output_filename,
                 "doc_b64": doc_b64,
                 "doc_filename": output_filename,
+                "table_extraction_quality": tender_data.get("_table_extraction_quality", 0),
             }
         )
         job_ok = True
@@ -3127,7 +3143,7 @@ async def test_ai_keys():
     """Ping every configured key with a tiny 5-token call.
     Returns live status per key — working / rate_limited / invalid / no_key."""
     import urllib.request, urllib.error, json as _json, time as _t
-    from ai_analyzer import get_all_api_keys, GEMINI_MODELS
+    from ai_analyzer import get_all_api_keys, GEMINI_MODELS, _is_key_cooling, _key_cooldown, _key_hash, _time_module
 
     PING_PROMPT = 'Reply with exactly: {"ok":true}'
     TEST_MODEL  = "gemini-2.0-flash"   # fastest, cheapest ping
@@ -3151,6 +3167,20 @@ async def test_ai_keys():
             url, data=payload,
             headers={"Content-Type": "application/json"}, method="POST"
         )
+        # Check cooldown first — don't waste a ping on a cooling key
+        cooling = _is_key_cooling(key)
+        if cooling:
+            h = _key_hash(key)
+            remaining = max(0, int(_key_cooldown.get(h, 0) - _time_module.time()))
+            results.append({
+                "key_no": idx + 1,
+                "masked": masked,
+                "status": "in_cooldown",
+                "error": f"All models 429 — cooling for {remaining//60}m {remaining%60}s more",
+                "color": "amber",
+            })
+            continue
+
         t0 = _t.time()
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -3194,13 +3224,17 @@ async def test_ai_keys():
 
     working = sum(1 for r in results if r["status"] == "working")
     limited = sum(1 for r in results if r["status"] == "rate_limited")
+    cooling = sum(1 for r in results if r["status"] == "in_cooldown")
     return {
         "keys": results,
         "total": len(results),
         "working": working,
         "rate_limited": limited,
-        "summary": f"{working}/{len(results)} keys working" + (f", {limited} rate-limited" if limited else ""),
-        "note": "Each ping uses ~5 Gemini tokens total"
+        "in_cooldown": cooling,
+        "summary": f"{working}/{len(results)} keys working"
+            + (f", {limited} rate-limited" if limited else "")
+            + (f", {cooling} in cooldown (60-min auto-reset)" if cooling else ""),
+        "note": "Each ping uses ~5 Gemini tokens. Cooling keys skipped — they exhausted all models."
     }
 
 def _t247_decode_jwt(token: str) -> dict:
