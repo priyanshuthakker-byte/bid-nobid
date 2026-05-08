@@ -338,7 +338,12 @@ def clean_json(text: str) -> Dict:
 # MAIN ANALYSIS PROMPT
 # ─────────────────────────────────────────
 
-def build_prompt(text_chunk: str, prebid_passed: bool) -> str:
+def build_prompt(text_chunk: str, prebid_passed: bool,
+                 skip_extraction: bool = False) -> str:
+    """Build analysis prompt.
+    skip_extraction=True → lean prompt (scope+assessment only) for tenders
+    where rule-based table extractor already captured PQ/TQ/payment at ≥75% quality.
+    Saves ~40% tokens and speeds up AI significantly on well-structured PDFs."""
     prebid_note = (
         "PRE-BID DEADLINE HAS NOT PASSED. For every gap or conditional item, "
         "write the EXACT pre-bid query text that Nascent should send — specific wording, "
@@ -348,6 +353,55 @@ def build_prompt(text_chunk: str, prebid_passed: bool) -> str:
         "PRE-BID DEADLINE HAS PASSED. Do not suggest pre-bid queries. "
         "Note gaps directly and suggest alternative approaches."
     )
+
+    if skip_extraction:
+        # LEAN PROMPT — PQ/TQ/payment already extracted by rule-based engine.
+        # AI only needs to enrich scope, produce assessment + verdict + notes.
+        return f"""You are a senior bid analyst at Nascent Info Technologies Pvt. Ltd.
+PQ criteria, TQ criteria, and payment schedule have already been extracted from this tender.
+Your job: extract SCOPE OF WORK and produce ASSESSMENT + VERDICT only.
+
+{NASCENT_CONTEXT}
+
+{prebid_note}
+
+TENDER DOCUMENT:
+{text_chunk}
+
+Return ONLY valid JSON. No markdown. No explanation.
+
+{{
+  "tender_no": "exact tender number",
+  "org_name": "full organization name and address",
+  "tender_name": "complete project title",
+  "portal": "exact URL from tender",
+  "bid_start_date": "start date with time",
+  "bid_submission_date": "ONLINE deadline with time",
+  "bid_opening_date": "technical bid opening date",
+  "prebid_meeting": "date, time, mode or Not Applicable",
+  "prebid_query_date": "exact deadline for queries",
+  "estimated_cost": "exact amount with Rs. symbol",
+  "tender_fee": "exact amount — mode — payable to whom",
+  "emd": "exact amount — mode — payable to whom",
+  "emd_exemption": "exact MSME exemption text or Not mentioned",
+  "performance_security": "exact percentage and conditions",
+  "contract_period": "exact duration with phases",
+  "bid_validity": "number of days",
+  "location": "project delivery location",
+  "jv_allowed": "exact text on JV/consortium/subcontracting",
+  "mode_of_selection": "QCBS/L1/etc with weightage",
+  "technology_mandatory": "mandatory technology requirements word-for-word",
+  "scope_items": [
+    "Detailed scope point with actual data from document",
+    "Include: phases, deliverables, technology, quantities, timelines, SLA"
+  ],
+  "overall_recommendation": "BID / NO_BID / CONDITIONAL",
+  "recommendation_reason": "Specific reason citing Nascent's actual strengths and gaps",
+  "notes": [
+    "Critical action item 1 — specific with deadline",
+    "Action item 2"
+  ]
+}}"""
 
     return f"""You are a senior bid analyst at Nascent Info Technologies Pvt. Ltd.
 Read this entire tender document carefully — every section, every clause, every table.
@@ -679,7 +733,8 @@ def _rule_fallback(full_text: str, prebid_passed: bool, reason: str) -> Dict[str
 
 def analyze_with_gemini(full_text: str,
                          prebid_passed: bool = False,
-                         progress_cb=None) -> Dict[str, Any]:
+                         progress_cb=None,
+                         skip_extraction: bool = False) -> Dict[str, Any]:
     import time
 
     all_keys = get_all_api_keys()
@@ -687,7 +742,9 @@ def analyze_with_gemini(full_text: str,
         return _rule_fallback(full_text, prebid_passed, "No API key configured — using rule-based analysis")
 
     text_chunk = smart_chunk(full_text)
-    prompt = build_prompt(text_chunk, prebid_passed)
+    prompt = build_prompt(text_chunk, prebid_passed, skip_extraction=skip_extraction)
+    if skip_extraction:
+        logger.info("Using lean prompt — PQ/TQ already extracted by rule engine")
 
     if progress_cb:
         try:

@@ -172,10 +172,14 @@ def save_to_drive(local_path, filename="tenders_db.json", content_bytes=None):
                 except Exception:
                     _log("WARNING: Skipping Drive upload - tenders_db is not valid JSON")
                     return False
+            # Use resumable upload for files > 1 MB — single-request uploads
+            # time out on Render for large DBs; resumable chunks survive.
+            use_resumable = len(content) > 1_000_000
             media = MediaIoBaseUpload(
                 io.BytesIO(content),
                 mimetype="application/json",
-                resumable=False
+                resumable=use_resumable,
+                chunksize=1024 * 1024,  # 1 MB chunks
             )
             if file_id:
                 _drive_service.files().update(

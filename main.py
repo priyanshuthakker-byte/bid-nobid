@@ -573,16 +573,39 @@ def load_db() -> dict:
             pass
     return {"tenders": {}}
 
-def save_db(db: dict):
-    with _db_lock:
-        DB_FILE.parent.mkdir(exist_ok=True, parents=True)
-        DB_FILE.write_text(json.dumps(db, indent=2, default=str), encoding="utf-8")
+_drive_save_lock = threading.Lock()  # prevents concurrent Drive uploads
+
+def _drive_save_bg(db_snapshot_bytes: bytes, tender_count: int):
+    """Runs in background thread — uploads DB to Drive without blocking callers."""
+    if not _drive_save_lock.acquire(blocking=False):
+        # Another upload already in progress — skip (periodic sync will catch it)
+        print("⚠️ Drive sync skipped — upload already in progress")
+        return
     try:
-        ok = save_to_drive(DB_FILE)
+        ok = save_to_drive(DB_FILE, content_bytes=db_snapshot_bytes)
         if not ok and drive_available():
-            print(f"⚠️ Drive sync skipped/failed — {len(db.get('tenders', {}))} tenders on disk only")
+            print(f"⚠️ Drive sync failed — {tender_count} tenders on disk only")
     except Exception as _e:
         print(f"⚠️ Drive sync exception: {_e}")
+    finally:
+        _drive_save_lock.release()
+
+def save_db(db: dict):
+    # 1. Write to disk synchronously (fast — always succeeds)
+    db_text = json.dumps(db, indent=2, default=str)
+    with _db_lock:
+        DB_FILE.parent.mkdir(exist_ok=True, parents=True)
+        DB_FILE.write_text(db_text, encoding="utf-8")
+    # 2. Upload to Drive in background — never blocks analysis or API calls
+    if drive_available():
+        db_bytes = db_text.encode("utf-8")
+        t_count = len(db.get("tenders", {}))
+        threading.Thread(
+            target=_drive_save_bg,
+            args=(db_bytes, t_count),
+            daemon=True,
+            name="drive-save"
+        ).start()
 
 def get_tender(t247_id: str) -> dict:
     return load_db()["tenders"].get(str(t247_id), {})
@@ -2096,13 +2119,16 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                                  seg_log={"payment": {"label":"Payment Schedule",
                                                        "elapsed":elapsed,"count":f"{len(payment)} milestones","done":True}})
 
+            # Skip PQ/TQ/payment extraction when rule engine already got them at ≥75% quality
+            _lean_prompt = _tq_quality >= 75 and _has_pq
+
             try:
                 import concurrent.futures as _cf
                 with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
                     if PARALLEL_ANALYST_AVAILABLE:
                         _fut = _ex.submit(analyze_with_gemini_parallel, all_text, passed, _seg_progress)
                     else:
-                        _fut = _ex.submit(analyze_with_gemini, all_text, passed, _ai_done_cb)
+                        _fut = _ex.submit(analyze_with_gemini, all_text, passed, _ai_done_cb, _lean_prompt)
                     ai_result = _fut.result(timeout=420)  # 7 min hard cap (Render kills at 10min)
             except _cf.TimeoutError:
                 ai_result = {"error": "AI analysis timed out after 7 minutes — quota may be exhausted"}

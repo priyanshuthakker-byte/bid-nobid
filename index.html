@@ -7803,6 +7803,35 @@ document.addEventListener('DOMContentLoaded', function() {
       if (nb && d.critical > 0) { nb.textContent = d.critical; nb.style.display = ''; }
     } catch(e) {}
   }, 3000);
+
+  // ── POA EXPIRY BANNER — always-on client-side check ─────────────────────
+  // POA: Hitesh Patel, valid 01/04/2025 – 31/03/2026
+  (function() {
+    var POA_EXPIRY = new Date('2026-03-31');
+    var now = new Date();
+    var daysLeft = Math.floor((POA_EXPIRY - now) / 86400000);
+    var alertCtr = document.getElementById('alert-container');
+    if (!alertCtr) return;
+    var msg = '', bg = '', border = '', color = '';
+    if (daysLeft < 0) {
+      msg = '⛔ POA EXPIRED ' + Math.abs(daysLeft) + ' days ago — Hitesh Patel signatory authority lapsed 31-Mar-2026. Do NOT sign EMD instruments or submit bids without renewed POA.';
+      bg = 'var(--red-bg)'; border = 'var(--red)'; color = 'var(--red)';
+    } else if (daysLeft <= 60) {
+      msg = '⚠ POA expires in ' + daysLeft + ' days (31-Mar-2026) — Renew Hitesh Patel\'s POA before submitting any bids.';
+      bg = 'var(--amber-bg,#1e1700)'; border = 'var(--amber)'; color = 'var(--amber)';
+    }
+    if (msg) {
+      var existing = document.getElementById('poa-dash-alert');
+      if (!existing) {
+        var el = document.createElement('div');
+        el.id = 'poa-dash-alert';
+        el.style.cssText = 'background:'+bg+';border:1px solid '+border+';border-radius:8px;padding:10px 16px;margin-bottom:12px;font-size:12.5px;color:'+color+';font-weight:600';
+        el.textContent = msg;
+        alertCtr.insertAdjacentElement('afterbegin', el);
+      }
+    }
+  })();
+  // ── END POA EXPIRY BANNER ────────────────────────────────────────────────
 });
 </script>
 
