@@ -529,6 +529,24 @@ async def lifespan(app: FastAPI):
     threading.Thread(target=_run_t247_sync_scheduler, daemon=True, name="t247-sync").start()
     threading.Thread(target=_run_daily_digest_scheduler, daemon=True, name="daily-digest").start()
 
+    # ── One-time DB compaction — strip duplicate/heavy fields from all tenders ──
+    # checklist_raw duplicates checklist (saves ~4MB across 1999 tenders)
+    # reason duplicates verdict data — not needed in main DB
+    _STRIP_FIELDS = {"checklist_raw", "_excel_eligibility", "_excel_checklist"}
+    try:
+        _cdb = load_db()
+        _changed = False
+        for _tid, _t in _cdb.get("tenders", {}).items():
+            for _sf in _STRIP_FIELDS:
+                if _sf in _t:
+                    del _t[_sf]
+                    _changed = True
+        if _changed:
+            save_db(_cdb)
+            print(f"✅ DB compacted — stripped duplicate fields from {len(_cdb['tenders'])} tenders")
+    except Exception as _ce:
+        print(f"⚠️ DB compaction failed: {_ce}")
+
     yield
     # Shutdown: nothing needed
     try:
@@ -1308,7 +1326,7 @@ async def import_excel(file: UploadFile = File(...)):
                 continue
             existing = db["tenders"].get(tid, {})
             if existing:
-                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","checklist_raw","source","is_gem","state","stage"]:
+                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","source","is_gem","state","stage"]:
                     if t.get(field) is not None:
                         existing[field] = t[field]
                 if not existing.get("bid_no_bid_done"):
@@ -1998,6 +2016,9 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 tender_data["excel_pre_seeded"] = True
         # ── END EXCEL-FIRST ────────────────────────────────────────────────────
 
+        # Free extractor objects before building text corpus
+        import gc as _gc; _gc.collect()
+
         _set_job(job_id, progress="Reading full text…", step=1)
         all_text = ""
         MAX_CORPUS = 200_000  # ~200KB — Render 512MB hard limit; Gemini needs far less
@@ -2221,6 +2242,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
 
         raw_text_preview = all_text[:5000]   # chatbot only needs first 5K — was 20K
         del all_text  # free corpus memory before eligibility check
+        _gc.collect()  # pdfplumber + corpus strings — release before eligibility check
         _set_job(job_id, progress="Checking eligibility…", step=6)
         checker = NascentChecker()
         if not tender_data.get("overall_verdict"):
@@ -3466,7 +3488,7 @@ def _t247_merge_tenders(tenders: list) -> dict:
             existing = db["tenders"][tid]
             for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr",
                           "deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd",
-                          "msme_exempt","msme_exemption","eligibility","checklist","checklist_raw",
+                          "msme_exempt","msme_exemption","eligibility","checklist",
                           "source","is_gem","state","stage"]:
                 if t.get(field) is not None:
                     existing[field] = t[field]

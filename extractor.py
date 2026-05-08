@@ -542,9 +542,12 @@ def _score_pq_row(criterion_text: str) -> dict:
     return {"status": "REVIEW", "remark": "AI analysis recommended to verify against full tender clause"}
 
 
+MAX_PLUMBER_PAGES = 30   # pdfplumber uses 10-20 MB per page on complex PDFs;
+MAX_PLUMBER_FILE_MB = 8  # skip entirely for files bigger than this — too risky on 512MB Render
+
 def extract_tables_from_pdf(pdf_path: Path) -> dict:
     """
-    Extract ALL tables from a PDF using pdfplumber.
+    Extract tables from a PDF using pdfplumber (first 30 pages only).
     Classify each table (PQ/TQ/payment/schedule/scope).
     Apply Nascent rule-based scoring to PQ rows.
     Returns dict with lists ready for direct UI rendering.
@@ -560,6 +563,17 @@ def extract_tables_from_pdf(pdf_path: Path) -> dict:
         "quality_score": 0, # 0-100 — how much was extracted rule-based
     }
 
+    # Guard: skip large files — pdfplumber on a big PDF eats 300+ MB on Render
+    try:
+        file_mb = pdf_path.stat().st_size / 1_048_576
+        if file_mb > MAX_PLUMBER_FILE_MB:
+            result["notes"].append(
+                f"Table extraction skipped — file too large ({file_mb:.1f} MB > {MAX_PLUMBER_FILE_MB} MB limit)"
+            )
+            return result
+    except Exception:
+        pass
+
     try:
         import pdfplumber
     except ImportError:
@@ -567,11 +581,18 @@ def extract_tables_from_pdf(pdf_path: Path) -> dict:
         return result
 
     try:
+        import gc
         extracted_count = 0
         classified_count = 0
 
         with pdfplumber.open(str(pdf_path)) as pdf:
-            for page_no, page in enumerate(pdf.pages, 1):
+            total_pages = len(pdf.pages)
+            pages_to_scan = pdf.pages[:MAX_PLUMBER_PAGES]
+            if total_pages > MAX_PLUMBER_PAGES:
+                result["notes"].append(
+                    f"Scanned first {MAX_PLUMBER_PAGES} of {total_pages} pages for tables"
+                )
+            for page_no, page in enumerate(pages_to_scan, 1):
                 try:
                     tables = page.extract_tables({
                         "vertical_strategy": "lines",
@@ -795,6 +816,12 @@ def extract_tables_from_pdf(pdf_path: Path) -> dict:
     except Exception as e:
         logger.warning(f"[TableExtract] Failed for {pdf_path.name}: {e}")
         result["notes"].append(f"Table extraction error: {str(e)[:100]}")
+    finally:
+        # pdfplumber holds large internal caches — force release
+        try:
+            gc.collect()
+        except Exception:
+            pass
 
     return result
 
