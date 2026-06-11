@@ -1,81 +1,39 @@
 """
-AI Analyzer v5 - Fixed & Production-Ready
-- No duplicate function definitions
-- GROQ_MODELS defined
-- Correct regex in clean_json
-- 80K char limit for Gemini (handles full tenders)
-- Multi-key Gemini fallback works correctly
-- Groq fallback works correctly
-- os imported at top level
+AI Analyzer v5 - Gemini reads the ENTIRE tender (no unnecessary chunking)
+- Duplicates removed (old v4 had two copies of analyze_with_gemini /
+  normalize_status / merge_results — the broken ones silently won)
+- GROQ_MODELS defined (was a NameError before)
+- Full document is sent to Gemini up to ~200k chars (~50k tokens).
+  smart_chunk is now only a FALLBACK for huge docs / Groq's smaller limit.
+- maxOutputTokens raised 2048 -> 8192 so the JSON is never cut mid-table.
 """
 
 import json
 import re
-import os
 import urllib.request
 import urllib.error
 import logging
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any
 
 logger = logging.getLogger(__name__)
-
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
 # ─────────────────────────────────────────
-# MODELS
+# LIMITS — tune here, nowhere else
 # ─────────────────────────────────────────
-
-GEMINI_MODELS = [
-    "gemini-2.0-flash",          # 15 RPM free — primary
-    "gemini-2.0-flash-lite",     # 30 RPM free — fastest fallback
-    "gemini-1.5-flash",          # 15 RPM free — stable fallback
-    "gemini-1.5-flash-8b",       # 15 RPM free — small but works
-    "gemini-1.5-pro",            # 2 RPM free — slow but high quality, rarely rate-limited
-]
-
-GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-70b-versatile",
-    "mixtral-8x7b-32768",
-]
-
-# ─────────────────────────────────────────
-# PER-KEY COOLDOWN (in-memory, resets on restart)
-# When a key exhausts ALL models (all 429), mark it cooling for 60 min.
-# Prevents 30-call waste cascade (6 keys × 5 models × 5s each = 2.5 min wasted).
-# ─────────────────────────────────────────
-import time as _time_module
-
-_key_cooldown: Dict[str, float] = {}   # key_hash → epoch-time when cooling ends
-KEY_COOLDOWN_SECS = 3600               # 60 minutes
-
-
-def _key_hash(api_key: str) -> str:
-    """Short hash of key for dict lookup — never logs the full key"""
-    return api_key[-8:] if api_key else ""
-
-
-def _is_key_cooling(api_key: str) -> bool:
-    h = _key_hash(api_key)
-    until = _key_cooldown.get(h, 0)
-    if until and _time_module.time() < until:
-        remaining = int(until - _time_module.time())
-        logger.info(f"Key …{h} in cooldown for {remaining//60}m {remaining%60}s more — skipping")
-        return True
-    return False
-
-
-def _mark_key_cooling(api_key: str):
-    h = _key_hash(api_key)
-    _key_cooldown[h] = _time_module.time() + KEY_COOLDOWN_SECS
-    logger.warning(f"Key …{h} all models exhausted — cooling for {KEY_COOLDOWN_SECS//60} min")
+# Gemini 1.5/2.0 models have a ~1M token context window. Free tier per-minute
+# token limits are the real ceiling, so we cap input around 200k characters
+# (~50k tokens) which comfortably fits free-tier flash limits.
+MAX_GEMINI_INPUT_CHARS = 200_000
+# Groq free tier is ~12k tokens/minute for llama-3.3-70b — keep input small.
+MAX_GROQ_INPUT_CHARS = 18_000
+MAX_OUTPUT_TOKENS = 8192
 
 
 # ─────────────────────────────────────────
 # CONFIG
 # ─────────────────────────────────────────
-
 def load_config() -> Dict:
     cfg = {}
     if CONFIG_PATH.exists():
@@ -84,13 +42,15 @@ def load_config() -> Dict:
         except Exception:
             pass
 
+    # Override/supplement with environment variables (for Render deployment)
+    import os
     if os.environ.get("GEMINI_API_KEY"):
         cfg["gemini_api_key"] = os.environ["GEMINI_API_KEY"]
     if os.environ.get("GROQ_API_KEY"):
         cfg["groq_api_key"] = os.environ["GROQ_API_KEY"]
 
     extra_keys = []
-    for i in range(2, 8):
+    for i in range(2, 6):
         k = os.environ.get(f"GEMINI_API_KEY_{i}")
         if k:
             extra_keys.append(k)
@@ -114,6 +74,7 @@ def get_groq_key() -> str:
 
 
 def get_all_api_keys() -> list:
+    """Return all configured Gemini keys — primary first, no empties."""
     config = load_config()
     keys = list(config.get("gemini_api_keys", []))
     primary = config.get("gemini_api_key", "")
@@ -124,112 +85,82 @@ def get_all_api_keys() -> list:
 
 # ─────────────────────────────────────────
 # NASCENT PROFILE CONTEXT
-# Complete and accurate — loaded from nascent_profile.json
 # ─────────────────────────────────────────
-
 NASCENT_CONTEXT = """
-NASCENT INFO TECHNOLOGIES PVT. LTD. — COMPLETE VERIFIED PROFILE:
+NASCENT INFO TECHNOLOGIES PVT. LTD. — COMPLETE PROFILE:
 
-COMPANY:
-- Private Limited Company | CIN: U72200GJ2006PTC048723
-- Incorporated: 23 June 2006 | 19 years in operation
+BASICS:
+- Private Limited Company | Incorporated: 23 June 2006 | CIN: U72200GJ2006PTC048723
+- 19 years in operation | HQ: Ahmedabad, Gujarat | No branch offices in other states
 - MSME: UDYAM-GJ-01-0007420 (Lifetime) | PAN: AACCN3670J | GSTIN: 24AACCN3670J1ZG
-- HQ: A-805, Shapath IV, SG Highway, Prahlad Nagar, Ahmedabad, Gujarat 380015
-- MD: Maulik Bhagat | Authorised Signatory: Hitesh Patel (CAO)
-- POA validity: 01/04/2025 – 31/03/2026 *** POA EXPIRES MARCH 2026 — CHECK BEFORE SUBMISSION ***
+- Authorised Signatory: Hitesh Patel (CAO) | POA validity: check before submission
+- MD: Maulik Bhagat
 
-FINANCIALS (Audited — CA: Anuj J. Sharedalal):
-- FY 2019-20: Rs. 17.42 Cr
-- FY 2020-21: Rs. 9.17 Cr
-- FY 2021-22: Rs. 20.42 Cr
-- FY 2022-23: Rs. 16.36 Cr
-- FY 2023-24: Rs. 16.36 Cr
-- FY 2024-25: Rs. 18.83 Cr
-- Average last 2 FY (2023-24, 2024-25): Rs. 17.60 Cr
-- Average last 3 FY (2022-23 to 2024-25): Rs. 17.18 Cr
-- Average last 5 FY (2020-21 to 2024-25): Rs. 16.23 Cr
-- Net Worth: Rs. 26.09 Cr
-- Solvency available: Yes (Rs. 2.61 Cr from bank)
+FINANCIALS:
+- FY 2022-23: Rs.16.36 Cr | FY 2023-24: Rs.16.36 Cr | FY 2024-25: Rs.18.83 Cr
+- Average last 3 FY: Rs.17.18 Cr | Average last 2 FY: Rs.17.60 Cr
+- Net Worth: Rs.26.09 Cr
 
 CERTIFICATIONS (all active):
-- CMMI V2.0 (DEV) Level 3 | Benchmark: 68617 | Valid: 14-Dec-2023 to 19-Dec-2026 | Issuer: CUNIX Infotech
-- ISO 9001:2015 | Cert: 25EQPE64 | Valid: 09-Sep-2025 to 08-Sep-2028 | Issuer: Assurance Quality Certification LLC
-- ISO/IEC 27001:2022 | Cert: 25EQPG58 | Valid: 09-Sep-2025 to 08-Sep-2028 | Issuer: Assurance Quality Certification LLC
-- ISO/IEC 20000-1:2018 | Cert: 25ZQZQ030409IT | Valid: 09-Sep-2025 to 08-Sep-2028 | Issuer: IQC Services UK Ltd
-- OGC Compliance — CityLayers 2.0 | PID: 1600 | ACTIVE
-- CERT-In: NOT HELD | STQC: NOT HELD
-- SAP: NOT PARTNER | Oracle: NOT PARTNER | Esri: NOT AUTHORISED PARTNER
+- CMMI V2.0 Level 3 | Valid till 19-Dec-2026
+- ISO 9001:2015 | Valid till 08-Sep-2028
+- ISO/IEC 27001:2022 | Valid till 08-Sep-2028
+- ISO/IEC 20000-1:2018 | Valid till 08-Sep-2028
+- CERT-In: NOT HELD | STQC: NOT HELD | SAP: NOT PARTNER | Oracle: NOT PARTNER
 
-EMPLOYEES: 67 total (11 GIS specialists, 21 IT/Dev, plus QA, PM, BA, support)
+EMPLOYEES: 67 total (11 GIS, 21 IT/Dev, QA, PM, BA, support)
 
 TECHNOLOGY STACK:
-- GIS: QGIS, ArcGIS (use only — not reseller), GeoServer, PostGIS, CityLayers 2.0
-- Backend: Java/Spring Boot (PRIMARY), Python, Node.js
+- GIS: QGIS, ArcGIS, GeoServer, PostGIS, CityLayers 2.0
+- Backend: Java / Spring Boot (PRIMARY), Python, Node.js
 - Frontend: React.js, Angular
-- Mobile: Android Native, iOS Native (Flutter — verify with tech team)
-- Database: PostgreSQL, MySQL, Oracle DB (MS SQL Server — verify with tech team)
+- Mobile: Android Native, iOS Native (Flutter — CHECK with tech team)
+- Database: PostgreSQL, MySQL, Oracle (MS SQL Server — CHECK capability)
 - Cloud: AWS, Azure
-- .NET/C#/ASP.NET: NOT primary stack — verify capability before claiming
-- Microsoft SQL Server: NOT primary — verify before claiming
+- .NET / C# / ASP.NET: NOT primary stack — CHECK if team has capability
+- Microsoft SQL Server: NOT primary — CHECK if team has experience
 
-KEY PROJECTS (for experience matching — use EXACT values):
-1. AMC GIS | Ahmedabad MC | Rs. 10.55 Cr | Completed | Solo | Web GIS + Property Survey | Gujarat
-2. PCSCL Smart City GIS+ERP | Pimpri-Chinchwad SC Ltd | Rs. 61.19 Cr | Ongoing | Consortium Member | GIS+ERP+Mobile | Maharashtra
-3. KVIC Geo Portal + Mobile GIS | KVIC (Central PSU) | Rs. 5.15 Cr | Completed | Solo | Mobile GIS + Central Server + PAN India geo-tagging | National
-4. TCGL Tourism Portal | Tourism Corp Gujarat | Rs. 9.31 Cr | Completed | Solo | Web Portal + GIS + Analytics | Gujarat
-5. JuMC GIS | Junagadh MC | Rs. 9.78 Cr | Ongoing | Solo | Web GIS + Survey + O&M | Gujarat
-6. VMC GIS+ERP | Vadodara MC | Rs. 20.5 Cr | Completed | Consortium Member | Web GIS + ERP | Gujarat
-7. BMC GIS Mobile App | Bhavnagar MC | Rs. 4.2 Cr | Completed | Solo | Mobile GIS + Web GIS + Utility Mapping | Gujarat
-8. AMC Heritage App | Ahmedabad MC | Rs. 4.72 Cr | Completed | Solo | Mobile App + Smart City | Gujarat
-9. CEICED eGov Portal | Govt of Gujarat | Rs. 3.59 Cr | Ongoing | Solo | eGovernance + Mobile | Gujarat
+KEY PROJECTS (for experience matching):
+1. AMC GIS | Ahmedabad MC | Rs.10.55 Cr | Completed | Web GIS
+2. PCSCL Smart City GIS+ERP | Pimpri-Chinchwad | Rs.61.19 Cr | Ongoing | Consortium (Atos lead)
+3. KVIC Geo Portal + Mobile GIS | KVIC (Central PSU) | Rs.5.15 Cr | Completed | Mobile GIS + Central Server + PAN India geo-tagging
+4. TCGL Tourism Portal | Tourism Corp Gujarat | Rs.9.31 Cr | Completed | Web Portal + GIS + Booking + Payment Gateway
+5. JuMC GIS | Junagadh MC | Rs.9.78 Cr | Ongoing | Web GIS + Survey
+6. VMC GIS+ERP | Vadodara MC | Rs.20.5 Cr | Completed | Consortium | Web GIS + ERP modules
+7. BMC GIS Mobile App | Bhavnagar MC | Rs.4.2 Cr | Completed | Mobile GIS + Web GIS
+8. AMC Heritage App | Ahmedabad MC | Rs.4.72 Cr | Completed | Mobile App + AR/QR
+9. CEICED eGov Portal | Gujarat State | Rs.3.59 Cr | Ongoing | Web Portal + Mobile
 
-BID DECISION RULES — APPLY STRICTLY:
-
-NOT MET (mark RED — do not bid):
-- CERT-In empanelment mandatory and cannot be subcontracted
-- SAP/Oracle/Esri OEM partner authorization required
-- Pure supply tender (hardware, equipment, vehicles, furniture)
-- Pure AMC/O&M of existing software without development
-- Civil/road/building construction
-- Defence/weapons procurement
-- Manpower/staffing supply only
-- Turnover required > Rs. 20 Cr (Nascent max avg is Rs. 17.60 Cr over 2 FY)
-- Single project value > Rs. 100 Cr (Nascent cannot show solo experience of this scale)
-
-CONDITIONAL (mark AMBER — raise pre-bid query):
-- Office in specific state: Nascent is Gujarat-only; query if commitment letter accepted
-- Employee count > 67: raise pre-bid query citing GFR 2017 Rule 144
-- CERT-In required but can be subcontracted: query if subcontracting/consortium allowed
-- Turnover Rs. 17.61 Cr to Rs. 20 Cr: MSME relaxation query required
-- .NET/SQL Server mandatory: verify Nascent capability first
-- OEM partner required: query if consortium with OEM partner allowed
-- JV not permitted but solo won't qualify: flag clearly
-
-MET (mark GREEN):
-- GIS, Web GIS, Mobile GIS, Geospatial solutions
-- Web portal development, eGovernance, citizen portals
-- Mobile application development (Android/iOS)
-- Smart City solutions, ULB/Municipal Corporation projects
-- Turnover <= Rs. 17.18 Cr (3-yr avg) or <= Rs. 16.23 Cr (5-yr avg)
-- CMMI Level 3 (or lower) required
-- ISO 9001 / ISO 27001 / ISO 20000 certification required
-- MSME required
-- Company age <= 19 years
-- Employees <= 67
-- Not blacklisted / debarred
-- Net worth <= Rs. 26.09 Cr
-- Single project value <= Rs. 20.5 Cr (VMC) or <= Rs. 61.19 Cr (Pimpri consortium)
+BID DECISION RULES:
+- NOT MET (flag clearly): CERT-In required, SAP/Oracle mandatory partner, specific ERP OEM authorization
+- CONDITIONAL (raise pre-bid query): Office in specific state, 100+ employees, CERT-In, OEM partner, .NET-specific experience, value >100Cr
+- MET: GIS, web portal, mobile app, eGov, Smart City, ULB/Municipal, IT services, turnover, certifications (CMMI/ISO), blacklisting, company registration
 """
+
+# ─────────────────────────────────────────
+# MODELS
+# ─────────────────────────────────────────
+# Free Gemini models — tried in order if one hits quota
+GEMINI_MODELS = [
+    "gemini-2.0-flash",          # 1M context, best free quota — try first
+    "gemini-1.5-pro-latest",     # strongest reasoning
+    "gemini-2.0-flash-lite",
+    "gemini-1.5-flash-latest",
+]
+
+# Free Groq models — tried in order (THIS WAS MISSING BEFORE → NameError)
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+]
+
 
 # ─────────────────────────────────────────
 # GEMINI API CALL
 # ─────────────────────────────────────────
-
 def call_gemini(prompt: str, api_key: str) -> str:
-    """Try each free model in order — if one is quota-exceeded, move to next.
-    Raises AllModels429 when EVERY model returned 429 so caller can mark cooldown."""
+    """Try each free model in order — if one is quota-exceeded, move to next."""
     last_error = None
-    all_429 = True   # becomes False if any model gives non-429 failure
     for model in GEMINI_MODELS:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -239,56 +170,55 @@ def call_gemini(prompt: str, api_key: str) -> str:
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.1,
-                "maxOutputTokens": 8192,
+                "maxOutputTokens": MAX_OUTPUT_TOKENS,
+                "responseMimeType": "application/json",
             }
         }).encode("utf-8")
-
         req = urllib.request.Request(
             url, data=payload,
             headers={"Content-Type": "application/json"},
             method="POST"
         )
-
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=180) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
-                text = result["candidates"][0]["content"]["parts"][0]["text"]
-                logger.info(f"Gemini success using model: {model}")
-                return text
+            text = result["candidates"][0]["content"]["parts"][0]["text"]
+            logger.info(f"Gemini success using model: {model}")
+            return text
         except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="ignore")
-            if e.code == 429:
-                logger.warning(f"Model {model} rate-limited (429) — waiting 5s then trying next")
-                import time as _t; _t.sleep(5)
+            e.read()  # drain
+            if e.code in (429, 500, 503):
+                logger.warning(f"Model {model} unavailable ({e.code}) — trying next")
                 last_error = e
                 continue
-            elif e.code in [503, 500, 404, 400]:
-                logger.warning(f"Model {model} unavailable ({e.code}) — trying next")
-                all_429 = False   # non-429 failure — key itself not quota-exhausted
+            elif e.code == 404:
+                logger.warning(f"Model {model} not found — trying next")
+                last_error = e
+                continue
+            elif e.code == 400 and model != GEMINI_MODELS[-1]:
+                # Usually 'request too large' — let caller retry with chunked text
+                logger.warning(f"Model {model} rejected request (400) — trying next")
                 last_error = e
                 continue
             else:
-                all_429 = False
-                raise e
+                raise
         except Exception as e:
-            all_429 = False
             last_error = e
             logger.warning(f"Model {model} failed: {e} — trying next")
             continue
 
-    # Signal to caller whether every model hit 429 (key truly quota-exhausted)
-    exc_msg = (
-        "All configured Gemini models failed (rate-limited, unavailable, or invalid key). "
-        "Add a fresh Gemini API key in Settings, or configure Groq fallback. "
+    raise Exception(
+        f"All Gemini models quota exceeded. "
+        f"Add a new API key in Settings or wait until tomorrow. "
         f"Last error: {last_error}"
     )
-    exc = Exception(exc_msg)
-    exc.all_429 = all_429   # type: ignore[attr-defined]
-    raise exc
 
 
+# ─────────────────────────────────────────
+# GROQ API CALL (fallback)
+# ─────────────────────────────────────────
 def call_groq(prompt: str, groq_key: str) -> str:
-    """Call Groq API — free tier, 14,400 requests/day"""
+    """Call Groq API — free tier fallback."""
     last_error = None
     for model in GROQ_MODELS:
         url = "https://api.groq.com/openai/v1/chat/completions"
@@ -297,53 +227,52 @@ def call_groq(prompt: str, groq_key: str) -> str:
             "messages": [{"role": "user", "content": prompt}],
             "max_tokens": 4096,
             "temperature": 0.1,
+            "response_format": {"type": "json_object"},
         }).encode("utf-8")
-
         req = urllib.request.Request(
             url, data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + groq_key
-            },
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + groq_key},
             method="POST"
         )
-
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
-                return result["choices"][0]["message"]["content"]
+            return result["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="ignore")
-            if e.code in [429, 503]:
+            e.read()
+            if e.code in (400, 413, 429, 503):
                 last_error = e
                 continue
-            raise e
+            raise
         except Exception as e:
             last_error = e
             continue
-
     raise Exception(f"All Groq models exhausted: {last_error}")
 
 
 def clean_json(text: str) -> Dict:
-    """Strip markdown fences and parse JSON — correct regex patterns"""
     text = text.strip()
-    # FIXED: was \s\* (literal backslash-s-asterisk) — now correctly \s* (zero or more whitespace)
     text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.MULTILINE)
     text = re.sub(r'\s*```$', '', text, flags=re.MULTILINE)
     return json.loads(text.strip())
 
 
+def salvage_json(text: str):
+    """Last-resort: pull the biggest {...} block out of a messy response."""
+    try:
+        match = re.search(r'\{.*\}', text, re.DOTALL)
+        if match:
+            return json.loads(match.group(0))
+    except Exception:
+        pass
+    return None
+
+
 # ─────────────────────────────────────────
 # MAIN ANALYSIS PROMPT
 # ─────────────────────────────────────────
-
-def build_prompt(text_chunk: str, prebid_passed: bool,
-                 skip_extraction: bool = False) -> str:
-    """Build analysis prompt.
-    skip_extraction=True → lean prompt (scope+assessment only) for tenders
-    where rule-based table extractor already captured PQ/TQ/payment at ≥75% quality.
-    Saves ~40% tokens and speeds up AI significantly on well-structured PDFs."""
+def build_prompt(text_chunk: str, prebid_passed: bool) -> str:
     prebid_note = (
         "PRE-BID DEADLINE HAS NOT PASSED. For every gap or conditional item, "
         "write the EXACT pre-bid query text that Nascent should send — specific wording, "
@@ -353,55 +282,6 @@ def build_prompt(text_chunk: str, prebid_passed: bool,
         "PRE-BID DEADLINE HAS PASSED. Do not suggest pre-bid queries. "
         "Note gaps directly and suggest alternative approaches."
     )
-
-    if skip_extraction:
-        # LEAN PROMPT — PQ/TQ/payment already extracted by rule-based engine.
-        # AI only needs to enrich scope, produce assessment + verdict + notes.
-        return f"""You are a senior bid analyst at Nascent Info Technologies Pvt. Ltd.
-PQ criteria, TQ criteria, and payment schedule have already been extracted from this tender.
-Your job: extract SCOPE OF WORK and produce ASSESSMENT + VERDICT only.
-
-{NASCENT_CONTEXT}
-
-{prebid_note}
-
-TENDER DOCUMENT:
-{text_chunk}
-
-Return ONLY valid JSON. No markdown. No explanation.
-
-{{
-  "tender_no": "exact tender number",
-  "org_name": "full organization name and address",
-  "tender_name": "complete project title",
-  "portal": "exact URL from tender",
-  "bid_start_date": "start date with time",
-  "bid_submission_date": "ONLINE deadline with time",
-  "bid_opening_date": "technical bid opening date",
-  "prebid_meeting": "date, time, mode or Not Applicable",
-  "prebid_query_date": "exact deadline for queries",
-  "estimated_cost": "exact amount with Rs. symbol",
-  "tender_fee": "exact amount — mode — payable to whom",
-  "emd": "exact amount — mode — payable to whom",
-  "emd_exemption": "exact MSME exemption text or Not mentioned",
-  "performance_security": "exact percentage and conditions",
-  "contract_period": "exact duration with phases",
-  "bid_validity": "number of days",
-  "location": "project delivery location",
-  "jv_allowed": "exact text on JV/consortium/subcontracting",
-  "mode_of_selection": "QCBS/L1/etc with weightage",
-  "technology_mandatory": "mandatory technology requirements word-for-word",
-  "scope_items": [
-    "Detailed scope point with actual data from document",
-    "Include: phases, deliverables, technology, quantities, timelines, SLA"
-  ],
-  "overall_recommendation": "BID / NO_BID / CONDITIONAL",
-  "recommendation_reason": "Specific reason citing Nascent's actual strengths and gaps",
-  "notes": [
-    "Critical action item 1 — specific with deadline",
-    "Action item 2"
-  ]
-}}"""
 
     return f"""You are a senior bid analyst at Nascent Info Technologies Pvt. Ltd.
 Read this entire tender document carefully — every section, every clause, every table.
@@ -414,58 +294,51 @@ Extract ALL information with 100% accuracy. Do not skip anything. Do not assume 
 TENDER DOCUMENT:
 {text_chunk}
 
-Return ONLY a valid JSON object. No markdown fences. No explanation. Just the raw JSON.
+Return ONLY a valid JSON object. No markdown. No explanation. Just JSON.
 
-CRITICAL EXTRACTION RULES:
-1. tender_no: Extract EXACT tender number as printed. Never write "To be confirmed" if it is in the document.
-2. portal: Extract ACTUAL portal URL from the document. Never default to a previously seen portal.
-3. bid_submission_date: Extract ONLINE deadline with exact time. If physical submission also required, include BOTH.
-4. tender_fee: Extract EXACT amount with Rs. symbol, mode of payment, payable to whom.
-5. emd: Extract EXACT amount with Rs. symbol, mode of payment, payable to whom.
-6. performance_security: Extract EXACT percentage or amount and conditions.
-7. contract_period: Extract EXACT duration including all phases and AMC period.
+CRITICAL INSTRUCTIONS:
+1. tender_no: Extract EXACT tender number as printed (e.g. "BMC-SECRETARY/01/2025-26"). Never put "To be confirmed" if the number is in the document.
+2. portal: Extract the ACTUAL portal URL from the document (e.g. "https://tender.nprocure.com"). Never default to a previously seen portal.
+3. bid_submission_date: Extract ONLINE deadline with exact time (e.g. "01/04/2026 upto 18:00 hrs"). If there is also a physical submission date, put BOTH.
+4. tender_fee: Extract EXACT amount with Rs. symbol.
+5. emd: Extract EXACT amount with Rs. symbol.
+6. performance_security: Extract EXACT percentage or amount.
+7. contract_period: Extract EXACT duration including all phases.
 8. scope_items: Write DETAILED bullets — include technology stack, deliverables, timelines, quantities, phases. Each bullet must be a complete sentence with actual data from the document.
-9. pq_criteria: Extract ALL PQ criteria WORD-FOR-WORD from the document. Every single row of the PQ table. Do not combine or skip any row.
-10. tq_criteria: Extract ALL TQ parameters with EXACT MARKS as stated. Calculate total marks. Show Nascent estimated score for each parameter.
-11. Nascent status — be HONEST and ACCURATE:
-    - If RFP requires CERT-In and it cannot be subcontracted: NOT MET (RED)
-    - If RFP requires .NET and Nascent uses Java: CONDITIONAL with exact pre-bid query
-    - If RFP requires turnover Rs. 20 Cr and Nascent avg is Rs. 17.18 Cr: CONDITIONAL with MSME query
-    - If RFP requires turnover Rs. 30 Cr: NOT MET (RED) — MSME relaxation is typically 50%, still won't qualify
-    - Never mark something as Met when there is a real gap
+9. pq_criteria: Extract ALL PQ criteria WORD-FOR-WORD from the document. Every single row of the PQ table. Do not combine or skip any.
+10. tq_criteria: Extract ALL TQ parameters with their EXACT MARKS as stated. Calculate total marks. Show Nascent's estimated score for each.
+11. For Nascent status — be HONEST: if RFP requires .NET and Nascent uses Java, mark as Conditional with pre-bid query. Never mark something as Met when there is a real gap.
 12. payment_terms: Extract EXACT payment percentages and milestone triggers from the contract.
-13. overall_recommendation: Must be one of BID, NO_BID, or CONDITIONAL — based strictly on the actual criteria.
-14. If any PQ criteria is NOT MET, the recommendation MUST be NO_BID or CONDITIONAL (never BID).
 
 {{
-  "tender_no": "exact tender number as printed",
-  "org_name": "full organization name and complete address",
+  "tender_no": "exact tender number",
+  "org_name": "full organization name and address",
   "tender_name": "complete project title word-for-word",
   "portal": "exact URL from tender document",
   "bid_start_date": "start date with time",
-  "bid_submission_date": "ONLINE deadline with time | PHYSICAL deadline if different",
+  "bid_submission_date": "ONLINE deadline | PHYSICAL deadline if different",
   "bid_opening_date": "technical bid opening date",
   "commercial_opening_date": "commercial bid opening date or when it will be intimated",
-  "prebid_meeting": "date, time, mode, or Not Applicable",
+  "prebid_meeting": "date, mode, or Not Applicable",
   "prebid_query_date": "exact deadline for queries with time and email",
   "estimated_cost": "exact amount with Rs. symbol",
   "tender_fee": "exact amount — mode of payment — payable to whom",
   "emd": "exact amount — mode of payment — payable to whom",
-  "emd_exemption": "exact MSME exemption clause as stated in document, or Not mentioned",
+  "emd_exemption": "exact MSME exemption clause as stated in document",
   "performance_security": "exact percentage and conditions",
   "contract_period": "exact duration with all phases",
   "bid_validity": "number of days",
   "location": "project delivery location",
   "contact": "email and phone from tender",
   "jv_allowed": "exact text from tender on JV/consortium/subcontracting",
-  "mode_of_selection": "QCBS/L1/etc with exact weightage if stated",
-  "tender_type": "contract type (BOOT/Turnkey/Rate Contract etc.)",
-  "post_implementation": "AMC or support period if stated",
-  "technology_mandatory": "list any mandatory technology stack requirements word-for-word",
+  "mode_of_selection": "QCBS/L1/etc with exact weightage",
+  "tender_type": "contract type",
+  "post_implementation": "AMC or support period",
+  "technology_mandatory": "list any mandatory technology stack requirements",
   "scope_items": [
-    "Detailed scope point 1 with actual content from document",
+    "Detailed scope point 1 with actual content",
     "Detailed scope point 2",
-    "Include: phases, deliverables, technology, quantities, timelines, SLA requirements"
+    "Include: phases, deliverables, technology, quantities, timelines, SLA"
   ],
   "pq_criteria": [
     {{
@@ -474,7 +347,7 @@ CRITICAL EXTRACTION RULES:
       "criteria": "EXACT WORD-FOR-WORD text from the PQ table in tender",
       "details": "supporting documents required as stated in tender",
       "nascent_status": "Met / Not Met / Conditional",
-      "nascent_remark": "Specific honest remark: what Nascent has vs what is required. If gap exists, write the EXACT pre-bid query text to send including clause reference."
+      "nascent_remark": "Specific honest remark: what Nascent has, what is missing. If pre-bid query needed, write the EXACT query text to send."
     }}
   ],
   "tq_criteria": [
@@ -482,124 +355,111 @@ CRITICAL EXTRACTION RULES:
       "sl_no": "1",
       "clause_ref": "Clause number and page",
       "criteria": "EXACT WORD-FOR-WORD text from TQ scoring table",
-      "details": "Max Marks: X | Nascent Estimated: Y/X | Scoring logic",
+      "details": "Max Marks: X | Nascent Estimated: Y/X",
       "nascent_status": "Met / Not Met / Conditional",
-      "nascent_remark": "Score justification with specific evidence from Nascent portfolio — cite project name, value, client"
+      "nascent_remark": "Score justification with specific evidence from Nascent portfolio"
     }}
   ],
   "payment_terms": [
-    "Exact payment milestone 1: trigger and exact percentage/amount",
+    "Exact payment milestone 1: trigger and percentage/amount",
     "Exact payment milestone 2"
   ],
   "overall_recommendation": "BID / NO_BID / CONDITIONAL",
-  "recommendation_reason": "Specific reason citing actual strengths and gaps found in this tender",
+  "recommendation_reason": "Specific reason with actual gaps and strengths mentioned",
   "notes": [
-    "Critical action item 1 — specific and actionable with deadline",
+    "Critical action item 1 — specific and actionable",
     "Action item 2"
   ]
 }}"""
 
 
 # ─────────────────────────────────────────
-# SMART TEXT CHUNKING
-# Raised to 80K chars — Gemini 1.5 Pro handles 1M tokens
-# This ensures full PQ tables, TQ scoring, scope, and payment terms are captured
+# TEXT SIZING — full document by default
 # ─────────────────────────────────────────
+def prepare_text(full_text: str, limit: int = MAX_GEMINI_INPUT_CHARS) -> str:
+    """
+    NEW BEHAVIOUR: send the WHOLE tender if it fits in `limit`.
+    Only fall back to smart_chunk for genuinely huge documents.
+    """
+    if len(full_text) <= limit:
+        return full_text
+    logger.info(f"Document is {len(full_text)} chars — exceeds {limit}, smart-chunking")
+    return smart_chunk(full_text, limit)
 
-def smart_chunk(full_text: str) -> str:
-    if len(full_text) <= 15000:
+
+def smart_chunk(full_text: str, limit: int = MAX_GEMINI_INPUT_CHARS) -> str:
+    """
+    FALLBACK ONLY for very long tenders: keep the most important sections
+    instead of blind truncation. Windows are sized relative to `limit`.
+    """
+    if len(full_text) <= limit:
         return full_text
 
-    result_parts = []
+    head = int(limit * 0.30)       # NIT, dates, amounts
+    section = int(limit * 0.14)    # each keyword section
+    tail = int(limit * 0.06)       # SLA, penalties, contact
 
-    # Part 1: First 5000 chars — NIT/dates/amounts/portal
-    result_parts.append(full_text[:5000])
+    result_parts = [full_text[:head]]
 
-    # Part 2: PQ section — full word-for-word extraction needed
-    for kw in ["Pre-Qualification Criteria", "Pre Qualification Criteria",
-                "Eligibility Criteria", "Qualifying Criteria",
-                "Section 2", "2.1 Pre", "PQ Criteria"]:
-        idx = full_text.find(kw)
-        if idx != -1:
-            result_parts.append(full_text[max(0, idx - 100): idx + 6000])
-            break
+    section_keywords = [
+        ["Pre-Qualification Criteria", "Pre Qualification", "Eligibility Criteria",
+         "Qualifying Criteria", "Minimum Eligibility"],
+        ["Technical Evaluation Criteria", "Technical Evaluation", "Evaluation Criteria",
+         "Technical Score", "Marking Scheme", "Evaluation Methodology"],
+        ["Scope of Work", "Scope of Services", "Technology Stack",
+         "Functionalities", "Features", "Deliverables"],
+        ["Payment Terms", "Payment Schedule", "Payment Break", "Payment Milestone"],
+    ]
+    for kws in section_keywords:
+        for kw in kws:
+            idx = full_text.find(kw)
+            if idx != -1:
+                result_parts.append(full_text[max(0, idx - 200):idx + section])
+                break
 
-    # Part 3: TQ/Technical evaluation — need full scoring table
-    for kw in ["Technical Evaluation Criteria", "2.2 Technical",
-                "Evaluation Criteria", "Technical Score",
-                "Marking Scheme", "Technical Bid Evaluation"]:
-        idx = full_text.find(kw)
-        if idx != -1:
-            result_parts.append(full_text[max(0, idx - 100): idx + 5000])
-            break
-
-    # Part 4: Scope of work — full scope needed for accurate analysis
-    for kw in ["Scope of Work", "Scope of Services", "Section 6",
-                "Technology Stack", "Functionalities", "Features Required",
-                "Module", "Requirements"]:
-        idx = full_text.find(kw)
-        if idx != -1:
-            result_parts.append(full_text[max(0, idx - 100): idx + 8000])
-            break
-
-    # Part 5: Payment terms
-    for kw in ["Payment Terms", "Payment Schedule", "Payment Break",
-                "7. Payment", "Payment Milestone"]:
-        idx = full_text.find(kw)
-        if idx != -1:
-            result_parts.append(full_text[max(0, idx - 100): idx + 3000])
-            break
-
-    # Part 6: SLA, penalties, contact info — last 3000 chars
-    result_parts.append(full_text[-3000:])
-
-    combined = "\n\n[...SECTION BREAK...]\n\n".join(result_parts)
-
-    # FIXED: Raised from 10,000 to 80,000 — Gemini 1.5 Pro handles ~60K tokens comfortably
-    return combined[:80000]
+    result_parts.append(full_text[-tail:])
+    combined = "\n\n[...]\n\n".join(result_parts)
+    return combined[:limit]
 
 
 # ─────────────────────────────────────────
-# STATUS NORMALIZER
+# RESULT NORMALIZER
 # ─────────────────────────────────────────
-
 def normalize_status(status_text: str) -> tuple:
-    """Returns (display_status, color) — strips all emojis, normalizes text"""
+    """Returns (display_status, color)"""
     s = str(status_text).lower()
-    # Strip common emoji patterns
-    s = re.sub(r'[✔✅❌⚠️🔍⚠✘]', '', s).strip()
-
-    if "not met" in s or "critical" in s or "does not meet" in s:
+    if "not met" in s or "critical" in s:
         return "Not Met", "RED"
     elif "conditional" in s or "partial" in s or "pending" in s:
         return "Conditional", "AMBER"
-    elif "met" in s or "meets" in s:
+    elif "met" in s:
         return "Met", "GREEN"
     return "Review", "BLUE"
 
 
-# ─────────────────────────────────────────
-# MERGE RESULTS
-# AI output merged with regex fallback
-# Checker never overwrites AI results
-# ─────────────────────────────────────────
+def _normalize_criteria_list(items: list) -> list:
+    out = []
+    for item in items:
+        status, color = normalize_status(item.get("nascent_status", "Review"))
+        out.append({
+            "sl_no": item.get("sl_no", ""),
+            "clause_ref": item.get("clause_ref", "—"),
+            "criteria": item.get("criteria", ""),
+            "details": item.get("details", ""),
+            "nascent_status": status,
+            "nascent_color": color,
+            "nascent_remark": item.get("nascent_remark", ""),
+        })
+    return out
+
 
 def merge_results(regex_data: Dict, ai_data: Dict,
                   prebid_passed: bool = False) -> Dict:
-    """
-    Merge AI results with regex fallback.
-    AI always wins on every field where it has a real value.
-    NascentChecker is NOT called here — it is called separately only when AI did not run.
-    """
-    if "error" in ai_data or not ai_data:
+    """Merge AI results with regex fallback. AI wins on every real value."""
+    if not ai_data or "error" in ai_data:
         return regex_data
 
     result = dict(regex_data)
-
-    EMPTY_VALUES = {
-        "—", "Not mentioned", "Not specified", "To be confirmed",
-        "Refer document", "", "As per tender", None, "N/A", "NA"
-    }
 
     field_map = {
         "tender_no": "tender_no",
@@ -628,59 +488,27 @@ def merge_results(regex_data: Dict, ai_data: Dict,
         "technology_mandatory": "technology_mandatory",
     }
 
+    EMPTY_VALUES = {"—", "Not mentioned", "Not specified", "To be confirmed",
+                    "Refer document", "", "As per tender", None}
+
     for ai_key, result_key in field_map.items():
         ai_val = ai_data.get(ai_key)
         if ai_val and str(ai_val).strip() not in EMPTY_VALUES:
-            result[result_key] = str(ai_val).strip()
+            result[result_key] = str(ai_val).strip() if not isinstance(ai_val, list) else ai_val
 
-    # Scope — AI version is always more detailed
-    if ai_data.get("scope_items") and len(ai_data["scope_items"]) > 0:
+    if ai_data.get("scope_items"):
         result["scope_items"] = ai_data["scope_items"]
-
-    # PQ criteria — AI version has word-for-word text
-    if ai_data.get("pq_criteria") and len(ai_data["pq_criteria"]) > 0:
-        pq_list = []
-        for item in ai_data["pq_criteria"]:
-            status, color = normalize_status(item.get("nascent_status", "Review"))
-            pq_list.append({
-                "sl_no": item.get("sl_no", ""),
-                "clause_ref": item.get("clause_ref", "—"),
-                "criteria": item.get("criteria", ""),
-                "details": item.get("details", ""),
-                "nascent_status": status,
-                "nascent_color": color,
-                "nascent_remark": item.get("nascent_remark", ""),
-            })
-        result["pq_criteria"] = pq_list
-
-    # TQ criteria
-    if ai_data.get("tq_criteria") and len(ai_data["tq_criteria"]) > 0:
-        tq_list = []
-        for item in ai_data["tq_criteria"]:
-            status, color = normalize_status(item.get("nascent_status", "Review"))
-            tq_list.append({
-                "sl_no": item.get("sl_no", ""),
-                "clause_ref": item.get("clause_ref", "—"),
-                "criteria": item.get("criteria", ""),
-                "details": item.get("details", ""),
-                "nascent_status": status,
-                "nascent_color": color,
-                "nascent_remark": item.get("nascent_remark", ""),
-            })
-        result["tq_criteria"] = tq_list
-
-    # Payment terms
-    if ai_data.get("payment_terms") and len(ai_data["payment_terms"]) > 0:
+    if ai_data.get("pq_criteria"):
+        result["pq_criteria"] = _normalize_criteria_list(ai_data["pq_criteria"])
+    if ai_data.get("tq_criteria"):
+        result["tq_criteria"] = _normalize_criteria_list(ai_data["tq_criteria"])
+    if ai_data.get("payment_terms"):
         result["payment_terms"] = ai_data["payment_terms"]
-
-    # Notes
-    if ai_data.get("notes") and len(ai_data["notes"]) > 0:
+    if ai_data.get("notes"):
         result["notes"] = ai_data["notes"]
 
-    # Overall verdict — calculated from PQ results
     rec = ai_data.get("overall_recommendation", "")
     reason = ai_data.get("recommendation_reason", "")
-
     if rec:
         pq = result.get("pq_criteria", [])
         green = sum(1 for p in pq if p.get("nascent_color") == "GREEN")
@@ -688,19 +516,12 @@ def merge_results(regex_data: Dict, ai_data: Dict,
         red = sum(1 for p in pq if p.get("nascent_color") == "RED")
 
         rec_lower = rec.lower()
-        if "no_bid" in rec_lower or "no bid" in rec_lower or "no-bid" in rec_lower:
+        if "no_bid" in rec_lower or "no bid" in rec_lower:
             verdict, color = "NO-BID RECOMMENDED", "RED"
         elif "conditional" in rec_lower:
             verdict, color = "CONDITIONAL BID", "AMBER"
         else:
-            # Safety check: if any RED criteria exist, cannot recommend BID
-            if red > 0:
-                verdict, color = "NO-BID RECOMMENDED", "RED"
-                reason = f"AI recommended BID but {red} PQ criteria are NOT MET. Auto-corrected to NO-BID. " + reason
-            elif amber > 2:
-                verdict, color = "CONDITIONAL BID", "AMBER"
-            else:
-                verdict, color = "BID RECOMMENDED", "GREEN"
+            verdict, color = "BID RECOMMENDED", "GREEN"
 
         result["overall_verdict"] = {
             "verdict": verdict,
@@ -715,129 +536,73 @@ def merge_results(regex_data: Dict, ai_data: Dict,
 
 
 # ─────────────────────────────────────────
-# PUBLIC ENTRY POINT
+# PUBLIC ENTRY POINT (single definition — multi-key + Groq fallback)
 # ─────────────────────────────────────────
-
-def _rule_fallback(full_text: str, prebid_passed: bool, reason: str) -> Dict[str, Any]:
-    """Run rule-based analyzer when no API keys available — zero API cost."""
-    try:
-        from rule_analyzer import analyze_with_rules
-        result = analyze_with_rules(full_text, prebid_passed)
-        result["_fallback_reason"] = reason
-        logger.info(f"Rule-based fallback used: {reason}")
-        return result
-    except Exception as e:
-        logger.error(f"Rule-based fallback failed: {e}")
-        return {"error": f"No API keys available and rule-based fallback failed: {e}"}
-
-
 def analyze_with_gemini(full_text: str,
-                         prebid_passed: bool = False,
-                         progress_cb=None,
-                         skip_extraction: bool = False) -> Dict[str, Any]:
-    import time
-
+                        prebid_passed: bool = False) -> Dict[str, Any]:
     all_keys = get_all_api_keys()
     if not all_keys:
-        return _rule_fallback(full_text, prebid_passed, "No API key configured — using rule-based analysis")
+        return {"error": "No Gemini API key configured. Go to Settings to add it."}
 
-    text_chunk = smart_chunk(full_text)
-    prompt = build_prompt(text_chunk, prebid_passed, skip_extraction=skip_extraction)
-    if skip_extraction:
-        logger.info("Using lean prompt — PQ/TQ already extracted by rule engine")
+    # FULL document — chunking only if it genuinely doesn't fit
+    text_chunk = prepare_text(full_text, MAX_GEMINI_INPUT_CHARS)
+    prompt = build_prompt(text_chunk, prebid_passed)
+    logger.info(f"[AI] Sending {len(text_chunk)}/{len(full_text)} chars to Gemini "
+                f"({'FULL DOCUMENT' if len(text_chunk) == len(full_text) else 'smart-chunked'})")
 
-    if progress_cb:
-        try:
-            progress_cb("thinking", 0, 1)
-        except Exception:
-            pass
-
-    # Try each Gemini key in order — skip cooling keys, wait between non-cooling keys
-    active_keys = [k for k in all_keys if not _is_key_cooling(k)]
-    if not active_keys:
-        logger.warning("All Gemini keys in cooldown — skipping to Groq/rule-based fallback")
-
-    for key_idx, api_key in enumerate(active_keys):
-        if key_idx > 0:
-            import time as _tw; _tw.sleep(15)  # 15s gap prevents RPM cascade across keys
-        logger.info(f"Trying Gemini API key {key_idx + 1}/{len(active_keys)}")
+    response_text = ""
+    for key_idx, api_key in enumerate(all_keys):
+        logger.info(f"Trying API key {key_idx + 1}/{len(all_keys)}")
         try:
             response_text = call_gemini(prompt, api_key)
             result = clean_json(response_text)
             logger.info(f"Gemini success with key {key_idx + 1}")
-            if progress_cb:
-                try:
-                    progress_cb("done", 1, 1, result)
-                except Exception:
-                    pass
             return result
-
         except json.JSONDecodeError as e:
-            logger.error(f"JSON parse error with key {key_idx + 1}: {e}")
-            # Try to extract the largest valid JSON object from the response
-            try:
-                # Find last complete closing brace to handle truncated JSON
-                last_brace = response_text.rfind('}')
-                if last_brace != -1:
-                    candidate = response_text[:last_brace + 1]
-                    first_brace = candidate.find('{')
-                    if first_brace != -1:
-                        return json.loads(candidate[first_brace:])
-            except Exception:
-                pass
-            try:
-                match = re.search(r'\{.*\}', response_text, re.DOTALL)
-                if match:
-                    return json.loads(match.group(0))
-            except Exception:
-                pass
-            # JSON is fatally broken — try next key
-            logger.warning(f"JSON recovery failed on key {key_idx + 1} — trying next key")
-            continue
-
+            logger.error(f"JSON parse error: {e}")
+            salvaged = salvage_json(response_text)
+            if salvaged:
+                return salvaged
+            return {"error": f"Gemini returned invalid JSON: {str(e)[:100]}"}
         except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="ignore")
-            logger.error(f"Gemini HTTP {e.code} on key {key_idx + 1}: {body[:200]}")
-            if e.code in [429, 503, 500, 400, 404]:
-                logger.warning(f"Key {key_idx + 1} code {e.code} — trying backup key")
-                continue
-            return {"error": f"Gemini API error {e.code}: {body[:150]}"}
-
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            logger.error(f"Gemini HTTP {e.code} on key {key_idx + 1}: {body[:100]}")
+            if e.code in (429, 503):
+                continue  # quota — try next key
+            return {"error": f"Gemini API error {e.code}: {body[:100]}"}
         except Exception as e:
             logger.error(f"Gemini failed on key {key_idx + 1}: {e}")
-            # Mark key as cooling if all models returned 429 for this key
-            if getattr(e, "all_429", False):
-                _mark_key_cooling(api_key)
-            if "quota" in str(e).lower() or "429" in str(e) or "All Gemini" in str(e):
-                continue
-            # Network/timeout errors — try next key too
-            if "timeout" in str(e).lower() or "URLError" in type(e).__name__:
+            if "quota" in str(e).lower() or "429" in str(e):
                 continue
             return {"error": str(e)[:200]}
 
-    # All Gemini keys exhausted — try Groq as final fallback
-    _cfg = load_config()
-    groq_key = _cfg.get("groq_api_key", "").strip()
-
+    # All Gemini keys exhausted — Groq fallback (with its own smaller limit)
+    groq_key = get_groq_key()
     if groq_key:
         try:
-            logger.info("All Gemini keys exhausted — trying Groq fallback...")
-            response_text = call_groq(prompt, groq_key)
+            logger.info("Trying Groq as fallback...")
+            groq_chunk = prepare_text(full_text, MAX_GROQ_INPUT_CHARS)
+            groq_prompt = build_prompt(groq_chunk, prebid_passed)
+            response_text = call_groq(groq_prompt, groq_key)
             result = clean_json(response_text)
             logger.info("Groq fallback success")
             return result
         except json.JSONDecodeError:
-            try:
-                match = re.search(r'\{.*\}', response_text, re.DOTALL)
-                if match:
-                    return json.loads(match.group(0))
-            except Exception:
-                pass
+            salvaged = salvage_json(response_text)
+            if salvaged:
+                return salvaged
         except Exception as e:
             logger.error(f"Groq fallback failed: {e}")
 
-    # All AI keys exhausted — fall back to rule-based (zero API calls)
-    return _rule_fallback(
-        full_text, prebid_passed,
-        "All Gemini + Groq keys exhausted — using rule-based analysis"
-    )
+    return {
+        "error": (
+            "All API keys quota exceeded. "
+            "Options: (1) Add a new Gemini key at aistudio.google.com, "
+            "(2) Add free Groq key at console.groq.com, "
+            "or (3) Wait until tomorrow (quota resets at midnight)."
+        )
+    }

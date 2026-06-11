@@ -1,0 +1,107 @@
+# ════════════════════════════════════════════════════════════════
+# PATCH FOR main.py — apply these 3 small changes
+# (presales.py and the new ai_analyzer.py must be in the repo root)
+# ════════════════════════════════════════════════════════════════
+
+# ─── CHANGE 1: add import near the top, below the other imports ───
+
+from presales import (new_presales_checklist, presales_progress,
+                      generate_presales_pack, PRESALES_ACTIVITIES)
+
+
+# ─── CHANGE 2: fix the AI gate in /process-files ───
+# FIND this block inside process_files():
+#
+#     config = load_config()
+#     api_key = config.get("gemini_api_key", "")
+#     ai_used = False
+#     ...
+#     if api_key and all_text.strip():
+#
+# REPLACE the two lines that build/check api_key with:
+
+    from ai_analyzer import get_all_api_keys
+    api_keys = get_all_api_keys()
+    ai_used = False
+    print(f"[AI] Keys configured: {len(api_keys)} | Text length: {len(all_text)} chars")
+    if api_keys and all_text.strip():
+
+# (Reason: previously, if you only set GEMINI_API_KEY_2..5 env vars or the
+#  gemini_api_keys list, main.py skipped AI entirely because it only checked
+#  the single primary key.)
+
+
+# ─── CHANGE 3: add these routes at the bottom of main.py ───
+
+# ══════════════════════════════════════════
+# PRE-SALES MODULE
+# ══════════════════════════════════════════
+
+@app.get("/presales/{t247_id}")
+async def get_presales(t247_id: str):
+    """Pre-sales checklist + progress for a tender."""
+    tender = get_tender(t247_id)
+    if not tender:
+        raise HTTPException(404, "Tender not found")
+    checklist = tender.get("presales_checklist") or new_presales_checklist()
+    return {
+        "t247_id": t247_id,
+        "checklist": checklist,
+        "progress": presales_progress(checklist),
+        "pack": tender.get("presales_pack"),
+    }
+
+
+@app.post("/presales/{t247_id}")
+async def save_presales(t247_id: str, data: dict = Body(...)):
+    """Save pre-sales checklist state (tick items, add remarks)."""
+    tender = get_tender(t247_id)
+    checklist = data.get("checklist", [])
+    now = datetime.now().isoformat()
+    for item in checklist:
+        if item.get("done") and not item.get("done_at"):
+            item["done_at"] = now
+        if not item.get("done"):
+            item["done_at"] = None
+    tender["presales_checklist"] = checklist
+    prog = presales_progress(checklist)
+    tender["presales_pct"] = prog["pct"]
+    save_tender(t247_id, tender)
+    return {"status": "saved", "progress": prog}
+
+
+@app.post("/presales-pack/{t247_id}")
+async def make_presales_pack(t247_id: str):
+    """Generate AI Pre-Sales Pack (win themes, solution outline,
+    competitor view, pricing strategy, costing skeleton, action plan)."""
+    tender = get_tender(t247_id)
+    if not tender:
+        raise HTTPException(404, "Tender not found — analyse it first")
+    pack = generate_presales_pack(tender)
+    if "error" in pack:
+        return JSONResponse({"status": "error", "message": pack["error"]},
+                            status_code=400)
+    tender["presales_pack"] = pack
+    save_tender(t247_id, tender)
+    return {"status": "success", "pack": pack}
+
+
+@app.get("/presales-summary")
+async def presales_summary():
+    """Dashboard widget: pre-sales progress across all BID/CONDITIONAL tenders."""
+    db = load_db()
+    rows = []
+    for tid, t in db["tenders"].items():
+        if t.get("verdict") in ("BID", "CONDITIONAL"):
+            cl = t.get("presales_checklist") or []
+            prog = presales_progress(cl) if cl else {"done": 0, "total": len(PRESALES_ACTIVITIES), "pct": 0}
+            rows.append({
+                "t247_id": tid,
+                "brief": (t.get("brief") or t.get("tender_name", ""))[:70],
+                "deadline": t.get("deadline", ""),
+                "verdict": t.get("verdict", ""),
+                "presales_pct": prog["pct"],
+                "pack_ready": bool(t.get("presales_pack")),
+            })
+    rows.sort(key=lambda r: r["presales_pct"])
+    return {"tenders": rows, "total": len(rows)}
