@@ -438,7 +438,7 @@ def _score_pq_row(criterion_text: str) -> dict:
         return {"status": "Review", "remark": f"Manual review needed ({e})"}
 
 
-MAX_PLUMBER_PAGES = int(__import__('os').environ.get('MAX_TABLE_PAGES', '80'))  # PQ/TQ tables are often after page 30;
+MAX_PLUMBER_PAGES = int(__import__('os').environ.get('MAX_TABLE_PAGES', '50'))  # PQ/TQ tables are often after page 30; page state is released after each page;
 MAX_PLUMBER_FILE_MB = 8  # skip entirely for files bigger than this — too risky on 512MB Render
 
 def extract_tables_from_pdf(pdf_path: Path) -> dict:
@@ -687,6 +687,15 @@ def extract_tables_from_pdf(pdf_path: Path) -> dict:
                 except Exception as page_err:
                     logger.debug(f"[TableExtract] Page {page_no} error: {page_err}")
                     continue
+                finally:
+                    # free layout objects / cached chars for this page — keeps memory flat across pages
+                    try:
+                        page.close()
+                    except Exception:
+                        try:
+                            page.flush_cache()
+                        except Exception:
+                            pass
 
         # Quality score — proportion of key table types found
         found = sum([

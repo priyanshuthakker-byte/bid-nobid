@@ -52,21 +52,40 @@ def _pages(name: str, data: bytes) -> str:
     return ""
 
 
-def unpack(files: List[Tuple[str, bytes]]) -> List[Tuple[str, bytes]]:
+MAX_TOTAL_BYTES = 200 * 1024 * 1024   # whole package after expansion (Render has 512 MB RAM)
+MAX_ENTRY_BYTES = 60 * 1024 * 1024
+MAX_FILES = 300
+MAX_ZIP_DEPTH = 2
+
+
+def unpack(files: List[Tuple[str, bytes]], _depth: int = 0, _budget: list = None) -> List[Tuple[str, bytes]]:
+    """Expand ZIPs with hard limits: total expanded size, per-entry size, file count and nesting depth
+    (a small 'zip bomb' upload must not exhaust memory). Sizes are checked from the ZIP header and
+    re-checked while reading, so a lying header cannot get past the budget."""
+    budget = _budget if _budget is not None else [MAX_TOTAL_BYTES, MAX_FILES]
     out = []
     for name, data in files:
-        if name.lower().endswith(".zip"):
+        if budget[1] <= 0:
+            break
+        if name.lower().endswith(".zip") and _depth < MAX_ZIP_DEPTH:
             try:
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
-                    for info in z.infolist()[:300]:
-                        if info.is_dir() or info.file_size > 60 * 1024 * 1024:
+                    for info in z.infolist():
+                        if budget[1] <= 0 or budget[0] <= 0:
+                            break
+                        if info.is_dir() or info.file_size > min(MAX_ENTRY_BYTES, budget[0]):
                             continue
-                        inner = "/".join(p for p in re.split(r"[\\/]", info.filename) if p not in ("", ".", ".."))
-                        out.extend(unpack([(f"{Path(name).stem}/{inner}", z.read(info))]))
+                        with z.open(info) as fh:
+                            blob = fh.read(min(MAX_ENTRY_BYTES, budget[0]) + 1)
+                        if len(blob) > min(MAX_ENTRY_BYTES, budget[0]):
+                            continue   # header understated the size — skip
+                        budget[0] -= len(blob)
+                        inner = "/".join(x for x in re.split(r"[\\/]", info.filename) if x not in ("", ".", ".."))
+                        out.extend(unpack([(f"{name[:-4]}/{inner}", blob)], _depth + 1, budget))
             except Exception:
-                out.append((name, data))
+                out.append((name, data)); budget[1] -= 1
         else:
-            out.append((name, data))
+            out.append((name, data)); budget[1] -= 1
     return out
 
 

@@ -96,6 +96,27 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(final_verdict("NO-BID", {"prebid_query_date": "01-01-2001"}, "turnover"), "NO-BID")
 
 
+class ZipLimitTests(unittest.TestCase):
+    def test_zip_bomb_is_capped(self):
+        import zipfile
+        from skills import finalcheck as fc
+        def z(items):
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as zz:
+                for n, d in items:
+                    zz.writestr(n, d)
+            return b.getvalue()
+        inner = z([(f"f{i}.txt", b"0" * (3 * 1024 * 1024)) for i in range(5)])
+        outer = z([("../x.zip", inner), ("ok.pdf", b"%PDF")])
+        res = fc.unpack([("pack.zip", outer)], _budget=[5 * 1024 * 1024, 300])
+        self.assertLessEqual(sum(len(d) for _, d in res), 5 * 1024 * 1024)
+        self.assertTrue(all(".." not in n for n, _ in res))
+        deep = outer
+        for _ in range(4):
+            deep = z([("d.zip", deep)])
+        self.assertTrue(all(n.endswith(".zip") or len(d) < 10 for n, d in fc.unpack([("deep.zip", deep)])))
+
+
 SAMPLE_BNB = {"tender_no": "ABC/GIS/2026/01", "short_name": "GIS Survey", "org_short": "ABCMC",
               "client": {"name": "ABC Municipal Corporation"},
               "snapshot": [{"label": "Bid Submission End Date", "value": "20-12-2099", "key": True}],
