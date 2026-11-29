@@ -154,12 +154,17 @@ def match(text: str, est_cost_cr: float = 0, projects: List[Dict] = None) -> Dic
         dom = project_domains(p)
         if not dom:
             continue
-        exact = bool(dom & need["domains"])
+        # every kind of work the clause names must be there ("mobile GIS" needs mobile AND GIS);
+        # the generic "software / eGovernance" word is satisfied by any software project
+        core = need["domains"] - {"egov"} if len(need["domains"]) > 1 else need["domains"]
+        exact = core <= dom or (core == {"egov"} and bool(dom & SOFTWARE))
+        partial = bool(dom & need["domains"]) and not exact
         broad = bool(dom & SOFTWARE) and bool(need["domains"] & ({"egov"} | SOFTWARE)) and not exact
-        if not (exact or broad):
+        if not (exact or partial or broad):
             continue
         y = project_year(p)
-        in_window = need["years"] is None or y is None or y >= this_year - need["years"]
+        # no date on record → cannot prove it is inside "last N years": never counts as a full match
+        in_window = need["years"] is None or (y is not None and y >= this_year - need["years"])
         pool.append({"p": p, "exact": exact, "value": _num(p.get("value_cr")), "year": y, "in_window": in_window,
                      "solo": str(p.get("role", "Solo")).lower() in ("solo", "lead bidder", "prime", ""),
                      "done": is_completed(p), "ongoing": is_ongoing(p), "govt": is_govt(p),
