@@ -108,3 +108,25 @@ class OutcomeTests(unittest.TestCase):
             db = main.load_db()
             db["tenders"].pop(tid, None)
             main.save_db(db)
+
+
+class ExperienceTests(unittest.TestCase):
+    def test_reading_and_matching(self):
+        import experience
+        n = experience.read_criterion("at least 2 GIS projects of Rs 5 Cr each for Govt in the last 7 years")
+        self.assertEqual((n["count"], n["value_cr"], n["years"]), (2, 5.0, 7))
+        self.assertIn("gis", n["domains"])
+        projects = [{"name": "GIS city", "client": "Ahmedabad Municipal Corporation", "value_cr": 10, "status": "Completed", "fy": "FY 2022-23", "tags": ["GIS"]},
+                    {"name": "GIS ERP", "client": "Pimpri Chinchwad Smart City", "value_cr": 60, "status": "Ongoing", "role": "Consortium Member", "tags": ["GIS", "ERP"]}]
+        self.assertEqual(experience.match("one GIS project of Rs 5 crore", projects=projects)["status"], "Met")
+        self.assertEqual(experience.match("one ERP project of Rs 50 crore", projects=projects)["status"], "Conditional")
+        self.assertEqual(experience.match("one drone survey project of 100 sq km", projects=projects)["status"], "Not Met")
+        self.assertTrue(experience.same_project({"client": "PCMC", "value_cr": 72.2}, {"client": "Pimpri-Chinchwad Smart City", "value_cr": 61.19}))
+
+    def test_focus_text_cuts_long_rfp(self):
+        from ai_analyzer import focus_text
+        txt = "intro " * 5000 + "Pre-Qualification Criteria: turnover 5 Cr. " + "filler " * 40000 + "Technical Evaluation marks 70. " + "end " * 20000
+        out = focus_text(txt, ["pq", "tq"], 40000)
+        self.assertLessEqual(len(out), 40000)
+        self.assertIn("Pre-Qualification Criteria", out)
+        self.assertIn("Technical Evaluation", out)

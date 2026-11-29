@@ -5,18 +5,31 @@ from datetime import date, datetime
 from typing import Dict, Optional
 
 import company
-from ai_analyzer import generate_json, normalize_verdict
+import experience
+from ai_analyzer import MAX_GEMINI_INPUT_CHARS, _current_task, focus_text, generate_json, normalize_verdict
 from skills import textstore
 
 SKILL_TOKENS = 32768   # verbatim PQ / TQ tables need a big output budget
 
 
-def tender_text(tid: str, tender: Dict, limit: int = 180_000) -> str:
+# which parts of the RFP each skill needs — the rest is not sent to the AI
+SKILL_FOCUS = {
+    "bnb": ["pq", "tq", "dates", "money", "scope", "team"],
+    "prebid": ["pq", "tq", "scope", "money"],
+    "forms": ["forms", "pq", "dates"],
+    "proposal": ["scope", "tq", "team"],
+    "finalcheck": ["pq", "forms", "dates", "money"],
+}
+
+
+def tender_text(tid: str, tender: Dict, limit: int = MAX_GEMINI_INPUT_CHARS, skill: str = "") -> str:
     t = textstore.load(tid)
     if not t:
         t = str(tender.get("raw_text", "") or "")
         extra = [tender.get("eligibility", ""), tender.get("checklist", ""), tender.get("brief", "")]
         t = "\n\n".join(x for x in [t] + [str(e) for e in extra] if x)
+    if skill in SKILL_FOCUS:
+        return focus_text(t, SKILL_FOCUS[skill], limit)
     return t[:limit]
 
 
@@ -51,11 +64,15 @@ def prebid_open(tender: Dict) -> bool:
     return not any(parse_date(tender.get(f, "")) for f in ("prebid_query_date", "prebid_meeting"))
 
 
-def ask(prompt: str) -> Dict:
-    return generate_json(prompt, max_tokens=SKILL_TOKENS)
+def ask(prompt: str, task: str = "skill") -> Dict:
+    tok = _current_task.set(task)
+    try:
+        return generate_json(prompt, max_tokens=SKILL_TOKENS)
+    finally:
+        _current_task.reset(tok)
 
 
-def profile_block() -> str:
+def profile_block(focus: str = "") -> str:
     p = company.profile()
     staff = p.get("employees", {}) or {}
     return company.ai_context() + f"""
@@ -63,7 +80,7 @@ STAFF SPLIT: Category-1 degree holders {staff.get('category_1_degree','?')} (tec
 PEOPLE WHO LEFT (never name or count): {', '.join(staff.get('left_nascent', []))}
 OPEN DATA CONFLICTS (print these as 'CONFIRM', never pick one silently): {' | '.join(p.get('data_conflicts', []))}
 TIME ALERTS: {' | '.join(p.get('time_alerts', []))}
-EXPERIENCE DETAIL: {json.dumps([{k: v for k, v in pr.items() if k in ('name','client','value_cr','value_text','status','role','work_order','start','go_live','components','value_confirm')} for pr in company.projects()], ensure_ascii=False)[:6000]}
+EXPERIENCE DETAIL (projects most related to this tender, from {len(company.projects())} on record): {json.dumps([{k: v for k, v in pr.items() if k in ('name','client','value_cr','status','role','fy','work_order','go_live','completion','domain','value_confirm','verify')} for pr in experience.relevant_projects(focus or '', 25)], ensure_ascii=False)[:9000]}
 """
 
 

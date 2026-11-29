@@ -198,105 +198,16 @@ class NascentChecker:
                 f"issued by {iso.get('issuer')}). Requirement met."
             )
 
+    est_cost_cr: float = 0.0   # set by callers that know the tender value (for "% of estimated cost" criteria)
+
+    def check_experience(self, criteria_text: str) -> Dict:
+        """Past-experience criterion → judged against every project on record (experience.py)."""
+        import experience
+        r = experience.match(criteria_text, est_cost_cr=self.est_cost_cr)
+        return {"Met": self._meets, "Conditional": self._conditional, "Not Met": self._no}.get(r["status"], self._review)(r["remark"])
+
     def check_gis_experience(self, criteria_text: str) -> Dict:
-        text = criteria_text.lower()
-        projects = self.p["projects"]
-        required_cr = self._extract_amount_cr(criteria_text)
-
-        needs_mobile = any(k in text for k in [
-            "mobile gis", "mobile app", "mobile application", "android", "ios"])
-        needs_central_server = any(k in text for k in [
-            "central server", "central gis", "gis server", "integrated"])
-        needs_ulb = any(k in text for k in [
-            "municipal", "ulb", "urban local body", "municipality", "nagar palika"])
-
-        gis_projects = [p for p in projects if any(
-            t in ["GIS Survey", "GIS Mapping", "Web GIS", "GIS Portal",
-                  "Mobile App", "Geo-tagging"]
-            for t in p.get("tags", [])
-        )]
-
-        remarks = []
-
-        if required_cr:
-            # Check single qualifying project first
-            solo_qualifying = [p for p in gis_projects
-                                if p["value_cr"] >= required_cr and p.get("role") == "Solo"]
-            consortium_qualifying = [p for p in gis_projects
-                                      if p["value_cr"] >= required_cr and p.get("role") == "Consortium Member"]
-
-            if solo_qualifying:
-                p = solo_qualifying[0]
-                remarks.append(
-                    f"GIS project meeting value threshold of Rs. {required_cr} Cr (solo): "
-                    f"{p['name']} for {p['client']} — Rs. {p['value_cr']} Cr ({p['status']}). "
-                    f"Work order and completion certificate available."
-                )
-            elif consortium_qualifying:
-                p = consortium_qualifying[0]
-                remarks.append(
-                    f"GIS project meeting value threshold of Rs. {required_cr} Cr (consortium): "
-                    f"{p['name']} for {p['client']} — Rs. {p['value_cr']} Cr ({p['status']}). "
-                    f"Nascent role: Consortium Member. Check if consortium experience is acceptable."
-                )
-                return self._conditional(
-                    " ".join(remarks) +
-                    f" Raise pre-bid query: 'Kindly confirm if experience as a Consortium Member "
-                    f"in a project of Rs. {p['value_cr']} Cr is acceptable for the value threshold "
-                    f"of Rs. {required_cr} Cr as per this tender.'"
-                )
-            else:
-                top = sorted(gis_projects, key=lambda x: x["value_cr"], reverse=True)
-                years_req = self._extract_number(criteria_text, ["year", "years"])
-                if years_req:
-                    remarks.append(
-                        f"No single GIS project of Rs. {required_cr} Cr. "
-                        f"Largest projects: " +
-                        ", ".join([f"{p['client']} Rs. {p['value_cr']} Cr" for p in top[:3]]) +
-                        ". Raise pre-bid query on whether combination of projects is accepted."
-                    )
-                    return self._conditional(" ".join(remarks))
-                else:
-                    return self._conditional(
-                        f"No single GIS project of Rs. {required_cr} Cr found. "
-                        f"Largest solo GIS project: {top[0]['client']} Rs. {top[0]['value_cr']} Cr. "
-                        f"Raise pre-bid query on whether cumulative project value is acceptable."
-                    )
-
-        if needs_mobile:
-            mobile_projects = [p for p in gis_projects if p.get("mobile_gis")]
-            if mobile_projects:
-                p = mobile_projects[0]
-                remarks.append(
-                    f"Mobile GIS experience: {p['name']} for {p['client']} "
-                    f"(Rs. {p['value_cr']} Cr, {p['status']}). "
-                    f"Central server: {'Yes' if p.get('central_server') else 'No'}."
-                )
-            else:
-                remarks.append(
-                    "Mobile GIS experience available through BMC (Bhavnagar), "
-                    "KVIC, and Pimpri-Chinchwad projects. Work orders available."
-                )
-
-        if needs_ulb:
-            ulb_projects = [p for p in projects
-                             if p.get("client_type") == "Govt - ULB"]
-            if ulb_projects:
-                proj_list = ", ".join([f"{p['client']} Rs. {p['value_cr']} Cr"
-                                        for p in ulb_projects[:3]])
-                remarks.append(f"ULB/Municipal experience: {proj_list}.")
-
-        if not remarks:
-            top = sorted(gis_projects, key=lambda x: x["value_cr"], reverse=True)[:3]
-            remarks.append(
-                "GIS project experience: " +
-                " | ".join([
-                    f"{p['client']} Rs. {p['value_cr']} Cr ({p['status']})"
-                    for p in top
-                ])
-            )
-
-        return self._meets(" ".join(remarks))
+        return self.check_experience(criteria_text)
 
     def check_employee_strength(self, criteria_text: str) -> Dict:
         required = self._extract_number(
@@ -473,6 +384,12 @@ class NascentChecker:
             "full-time", "full time", "personnel", "payroll", "resource"
         ]):
             return self.check_employee_strength(criteria_text)
+
+        if any(k in text for k in ["experience", "similar work", "similar project", "similar nature", "work order",
+                                   "completed project", "successfully completed", "successfully executed",
+                                   "executed at least", "implemented at least", "credentials"]) \
+                and not any(k in text for k in ["years of experience in", "experience of key", "cv", "team leader"]):
+            return self.check_experience(criteria_text)
 
         if re.search(r"\bgis\b", text) or any(k in text for k in [
             "mobile gis", "web gis", "gis project", "gis-based",

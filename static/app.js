@@ -224,35 +224,142 @@ async function viewToday() {
 }
 
 // ── Tenders ───────────────────────────────────────────────────────────────────
-const tstate = {q: '', verdict: '', status: '', archived: 0, sort: 'deadline', page: 1, due: ''};
+const DOMAINS = [['gis', 'GIS'], ['erp', 'ERP / DMS'], ['portal', 'Web portal'], ['mobile', 'Mobile app'], ['egov', 'eGov / software'],
+  ['survey', 'Survey'], ['property_tax', 'Property tax'], ['smart_city', 'Smart city'], ['master_plan', 'Master plan'],
+  ['social_media', 'Social media'], ['datacenter', 'Data centre / cloud'], ['drone', 'Drone / aerial']];
+const TDEF = {q: '', verdict: '', status: '', archived: 0, sort: 'deadline', dir: 'asc', page: 1, due: '', state: '', domain: '', min_value: '', max_value: '', owner: '', analysed: '', size: 50};
+let tstate = (() => { try { return {...TDEF, ...JSON.parse(localStorage.getItem('tiq_tfilter') || '{}'), page: 1}; } catch (e) { return {...TDEF}; } })();
+const tsel = new Set();
+
+function sortHead(key, label) {
+  const on = tstate.sort === key;
+  return `<th class="sortable${on ? ' on' : ''}" data-sort="${key}">${label}${on ? (tstate.dir === 'desc' ? ' ▼' : ' ▲') : ''}</th>`;
+}
+
 async function viewTenders(params) {
   Object.assign(tstate, {page: 1}, params);
-  const qs = new URLSearchParams({q: tstate.q, verdict: tstate.verdict, status: tstate.status, archived: tstate.archived, sort: tstate.sort, page: tstate.page, size: 50, due: tstate.due === '' ? -1 : tstate.due});
+  try { localStorage.setItem('tiq_tfilter', JSON.stringify({...tstate, q: '', due: ''})); } catch (e) {}
+  const qs = new URLSearchParams();
+  Object.entries(tstate).forEach(([k, v]) => { if (v !== '' && v !== null && v !== undefined) qs.set(k, v); });
+  if (tstate.due === '') qs.set('due', -1);
   const d = await api('/api/v2/tenders?' + qs);
-  const items = d.items;
   const seg = (key, opts) => `<div class="seg" data-key="${key}">${opts.map(([v, l]) => `<button data-v="${h(v)}" class="${String(tstate[key]) === String(v) ? 'on' : ''}">${h(l)}</button>`).join('')}</div>`;
+  const active = ['verdict', 'status', 'state', 'domain', 'min_value', 'max_value', 'owner', 'analysed', 'due', 'q'].filter((k) => tstate[k] !== '' && tstate[k] !== TDEF[k]).length;
   PAGE().innerHTML = `
-    <div class="page-head"><div><h1>Tenders</h1><div class="muted">${d.total} ${tstate.archived === 2 ? 'archived' : tstate.archived ? 'in total' : 'live'} · closed tenders are archived automatically</div></div>
+    <div class="page-head"><div><h1>Tenders</h1><div class="muted">${d.total} ${tstate.archived === 2 ? 'archived' : tstate.archived ? 'in total' : 'live'} · ${cr(d.value_cr)} total value · closed tenders are archived automatically</div></div>
       <div class="row"><a class="btn" href="/skills/excel/register">⬇ Tender register (Excel)</a></div></div>
-    <div class="filters" style="margin-bottom:12px">
-      ${seg('verdict', [['', 'All verdicts'], ['BID', 'BID'], ['CONDITIONAL', 'Conditional'], ['REVIEW', 'Review'], ['NO-BID', 'No-bid']])}
-      ${seg('archived', [[0, 'Live'], [2, 'Archived'], [1, 'All']])}
-      <select id="tstatus"><option value="">Any stage</option>${STAGES.map((s) => `<option ${tstate.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
-      <select id="tsort">${[['deadline', 'Sort: due date'], ['value', 'Sort: value'], ['verdict', 'Sort: verdict'], ['org', 'Sort: authority']].map(([v, l]) => `<option value="${v}" ${tstate.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      ${tstate.q ? `<span class="chip gray">“${h(tstate.q)}” <button class="btn link" id="clearq">✕</button></span>` : ''}
-      ${tstate.due ? `<span class="chip gray">due ≤ ${h(tstate.due)} days <button class="btn link" id="cleardue">✕</button></span>` : ''}
+    <div class="card" style="margin-bottom:12px;padding:12px">
+      <div class="filters">
+        ${seg('verdict', [['', 'All verdicts'], ['BID', 'BID'], ['CONDITIONAL', 'Conditional'], ['REVIEW', 'Review'], ['NO-BID', 'No-bid'], ['BID,CONDITIONAL', 'BID + Cond.']])}
+        ${seg('archived', [[0, 'Live'], [2, 'Archived'], [1, 'All']])}
+        <select data-f="status"><option value="">Any stage</option>${STAGES.map((x) => `<option ${tstate.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+        <select data-f="state"><option value="">Any state</option>${d.states.map(([x, n]) => `<option value="${h(x)}" ${tstate.state === x ? 'selected' : ''}>${h(x)} (${n})</option>`).join('')}${tstate.state && !d.states.some(([x]) => x === tstate.state) ? `<option selected>${h(tstate.state)}</option>` : ''}</select>
+        <select data-f="domain"><option value="">Any kind of work</option>${DOMAINS.map(([v, l]) => `<option value="${v}" ${tstate.domain === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </div>
+      <div class="filters" style="margin-top:8px">
+        <label class="inline">Value ₹ Cr <input data-f="min_value" type="number" step="0.1" min="0" placeholder="min" value="${h(tstate.min_value)}" style="width:80px"> – <input data-f="max_value" type="number" step="0.1" min="0" placeholder="max" value="${h(tstate.max_value)}" style="width:80px"></label>
+        <label class="inline">Due within <select data-f="due"><option value="">any</option>${[3, 7, 15, 30, 60].map((n) => `<option value="${n}" ${String(tstate.due) === String(n) ? 'selected' : ''}>${n} days</option>`).join('')}</select></label>
+        <label class="inline">Owner <input data-f="owner" value="${h(tstate.owner)}" placeholder="name" style="width:110px"></label>
+        <label class="inline">Analysed <select data-f="analysed"><option value="">either</option><option value="1" ${tstate.analysed === '1' ? 'selected' : ''}>yes</option><option value="0" ${tstate.analysed === '0' ? 'selected' : ''}>not yet</option></select></label>
+        <label class="inline">Rows <select data-f="size">${[25, 50, 100, 200].map((n) => `<option ${Number(tstate.size) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        ${tstate.q ? `<span class="chip gray">“${h(tstate.q)}” <button class="btn link" id="clearq">✕</button></span>` : ''}
+        ${active ? `<button class="btn sm" id="tclear">Clear filters (${active})</button>` : ''}
+      </div>
     </div>
-    <div class="card flush">${tenderRows(items)}
+    <div class="bulk card" id="bulk" hidden><b id="bulkn"></b>
+      <select id="b-status"><option value="">Set stage…</option>${STAGES.map((x) => `<option>${x}</option>`).join('')}</select>
+      <select id="b-verdict"><option value="">Set verdict…</option>${VERDICTS.map((x) => `<option>${x}</option>`).join('')}</select>
+      <input id="b-owner" placeholder="Set owner…" style="width:120px">
+      <button class="btn sm primary" id="b-apply">Apply</button><button class="btn sm" id="b-arch">Archive</button><button class="btn sm" id="b-none">Clear selection</button>
+    </div>
+    <div class="card flush">${d.items.length ? `<table class="tt"><thead><tr><th style="width:28px"><input type="checkbox" id="selall" aria-label="Select all"></th>
+        ${sortHead('name', 'Tender')}${sortHead('org', 'Authority')}${sortHead('value', 'Value')}${sortHead('deadline', 'Due')}${sortHead('verdict', 'Verdict')}${sortHead('status', 'Stage')}</tr></thead><tbody>${d.items.map((r) => `
+      <tr class="click" data-id="${h(r.id)}"><td><input type="checkbox" class="sel" value="${h(r.id)}" ${tsel.has(r.id) ? 'checked' : ''}></td>
+        <td><div class="tname">${h(r.name)}</div><div class="tsub">${h(r.tender_no)}${r.tender_no ? ' · ' : ''}T247 ${h(r.id)}${r.gem ? ' · GeM' : ''}${r.assigned_to ? ' · 👤 ' + h(r.assigned_to) : ''}${r.analysed ? ' · analysed' : ''}</div></td>
+        <td>${h(r.org)}<div class="tsub">${h(r.state)}</div></td><td class="nowrap">${cr(r.value_cr)}</td>
+        <td class="nowrap">${due(r.days_left)}<div class="tsub">${h(r.deadline)}</div></td><td>${vchip(r.verdict)}</td><td>${schip(r.status)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tender matches these filters.</div>'}
       <div class="pager"><span class="muted small">Page ${d.page} of ${d.pages}</span>
         <button class="btn sm" id="prev" ${d.page <= 1 ? 'disabled' : ''}>‹ Prev</button><button class="btn sm" id="next" ${d.page >= d.pages ? 'disabled' : ''}>Next ›</button></div></div>`;
-  $$('.seg').forEach((s) => $$('button', s).forEach((b) => b.addEventListener('click', () => viewTenders({[s.dataset.key]: s.dataset.key === 'archived' ? Number(b.dataset.v) : b.dataset.v}))));
-  $('#tstatus').addEventListener('change', (e) => viewTenders({status: e.target.value}));
-  $('#tsort').addEventListener('change', (e) => viewTenders({sort: e.target.value}));
+  $$('.seg').forEach((sg) => $$('button', sg).forEach((b) => b.addEventListener('click', () => viewTenders({[sg.dataset.key]: sg.dataset.key === 'archived' ? Number(b.dataset.v) : b.dataset.v}))));
+  $$('[data-f]').forEach((el) => el.addEventListener('change', () => viewTenders({[el.dataset.f]: el.value})));
+  $$('th[data-sort]').forEach((th) => th.addEventListener('click', () => {
+    const k = th.dataset.sort; viewTenders({sort: k, dir: tstate.sort === k ? (tstate.dir === 'asc' ? 'desc' : 'asc') : (k === 'value' ? 'desc' : 'asc')});
+  }));
   $('#clearq') && $('#clearq').addEventListener('click', () => { $('#q').value = ''; viewTenders({q: ''}); });
-  $('#cleardue') && $('#cleardue').addEventListener('click', () => viewTenders({due: ''}));
-  $('#prev').addEventListener('click', () => { tstate.page--; viewTenders({page: tstate.page}); });
-  $('#next').addEventListener('click', () => { tstate.page++; viewTenders({page: tstate.page}); });
-  wireRows(PAGE());
+  $('#tclear') && $('#tclear').addEventListener('click', () => { $('#q').value = ''; tstate = {...TDEF, archived: tstate.archived}; viewTenders({}); });
+  $('#prev').addEventListener('click', () => { const p = tstate.page - 1; viewTenders({page: p}); });
+  $('#next').addEventListener('click', () => { const p = tstate.page + 1; viewTenders({page: p}); });
+  const bulkUi = () => { $('#bulk').hidden = !tsel.size; $('#bulkn').textContent = `${tsel.size} selected`; };
+  $$('input.sel').forEach((c) => { c.addEventListener('click', (e) => e.stopPropagation()); c.addEventListener('change', () => { c.checked ? tsel.add(c.value) : tsel.delete(c.value); bulkUi(); }); });
+  $('#selall') && $('#selall').addEventListener('change', (e) => { $$('input.sel').forEach((c) => { c.checked = e.target.checked; e.target.checked ? tsel.add(c.value) : tsel.delete(c.value); }); bulkUi(); });
+  const bulk = async (set) => {
+    if (!Object.keys(set).length) return toast('Choose a change first', true);
+    const r = await api('/api/v2/tenders/bulk', {method: 'POST', json: {ids: [...tsel], set}});
+    toast(`${r.changed} tender(s) updated`); tsel.clear(); viewTenders({page: tstate.page});
+  };
+  $('#b-apply').addEventListener('click', () => { const set = {}; if ($('#b-status').value) set.status = $('#b-status').value; if ($('#b-verdict').value) set.verdict = $('#b-verdict').value; if ($('#b-owner').value.trim()) set.assigned_to = $('#b-owner').value.trim(); bulk(set); });
+  $('#b-arch').addEventListener('click', () => bulk({archived: true}));
+  $('#b-none').addEventListener('click', () => { tsel.clear(); $$('input.sel').forEach((c) => { c.checked = false; }); bulkUi(); });
+  bulkUi();
+  $$('tr.click[data-id]').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('input')) go('#/t/' + encodeURIComponent(tr.dataset.id)); }));
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+function bars(items, opts = {}) {
+  if (!items.length) return '<div class="empty">No data.</div>';
+  const max = Math.max(1, ...items.map(([, v]) => Number(v) || 0));
+  return `<div class="bars">${items.map(([k, v]) => `<div class="bar-row${opts.link ? ' click' : ''}" ${opts.link ? `data-go="${h(opts.link(k))}"` : ''}><span class="bk" title="${h(k)}">${h(k)}</span><span class="bt"><i style="width:${(100 * (Number(v) || 0) / max).toFixed(1)}%;${opts.color ? 'background:' + opts.color(k) : ''}"></i></span><span class="bv">${opts.fmt ? opts.fmt(v) : h(v)}</span></div>`).join('')}</div>`;
+}
+const VCOL = {BID: 'var(--bid)', CONDITIONAL: 'var(--cond)', 'NO-BID': 'var(--nobid)', REVIEW: 'var(--rev)'};
+
+async function viewDashboard(params = {}) {
+  const all = params.all === '1';
+  const d = await api('/api/v2/dashboard' + (all ? '?archived=1' : ''));
+  const c = d.counts;
+  const dn = Object.fromEntries(DOMAINS);
+  PAGE().innerHTML = `
+    <div class="page-head"><div><h1>Dashboard</h1><div class="muted">${all ? 'All tenders incl. closed' : 'Live tenders'} · click any bar to open the list</div></div>
+      <div class="seg"><button class="${all ? '' : 'on'}" data-all="0">Live</button><button class="${all ? 'on' : ''}" data-all="1">All incl. closed</button></div></div>
+    <div class="grid g4" style="margin-bottom:14px">
+      <div class="card stat" data-go="#/tenders"><span class="n">${c.tenders}</span><span class="l">Tenders · ${cr(c.value_cr)}</span></div>
+      <div class="card stat" data-go="#/tenders?verdict=BID,CONDITIONAL"><span class="n">${c.bid + c.conditional}</span><span class="l">BID + Conditional</span></div>
+      <div class="card stat" data-go="#/results"><span class="n">${c.submitted}</span><span class="l">Submitted · ${c.won} won</span></div>
+      <div class="card stat" data-go="#/results"><span class="n">${c.win_rate === null ? '—' : c.win_rate + '%'}</span><span class="l">Win rate · EMD blocked ₹${Number(d.emd_blocked || 0).toLocaleString('en-IN')}</span></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><h2>Verdict mix</h2>${bars(Object.entries(d.verdict), {color: (k) => VCOL[k] || 'var(--navy)', link: (k) => '#/tenders?verdict=' + k})}</div>
+      <div class="card"><h2>Due dates — next 8 weeks</h2>${bars(d.weeks.map((w) => [`${w.label} – ${w.to}`, w.count]), {fmt: (v) => v})}<p class="muted small">Includes BID / Conditional: ${d.weeks.reduce((a, w) => a + w.bid, 0)}</p></div>
+      <div class="card"><h2>Pipeline by stage</h2>${bars(d.stage.filter(([, v]) => v), {link: (k) => '#/tenders?status=' + encodeURIComponent(k) + '&archived=1'})}</div>
+      <div class="card"><h2>Kind of work</h2>${bars(d.domains.slice(0, 10).map(([k, v]) => [dn[k] || k, v]), {})}</div>
+      <div class="card"><h2>Top states (count)</h2>${bars(d.states, {link: (k) => '#/tenders?state=' + encodeURIComponent(k)})}</div>
+      <div class="card"><h2>Value by state (₹ Cr)</h2>${bars(d.value_by_state, {fmt: (v) => Number(v).toLocaleString('en-IN')})}</div>
+      <div class="card"><h2>Top authorities</h2>${bars(d.orgs.map(([k, v]) => [k.slice(0, 48), v]), {})}</div>
+      <div class="card"><h2>Tender size</h2>${bars(d.value_buckets, {})}</div>
+    </div>`;
+  $$('[data-all]').forEach((b) => b.addEventListener('click', () => go('#/dashboard' + (b.dataset.all === '1' ? '?all=1' : ''))));
+  $$('[data-go]').forEach((x) => x.addEventListener('click', () => go(x.dataset.go)));
+}
+
+// ── Calendar ──────────────────────────────────────────────────────────────────
+async function viewCalendar(params = {}) {
+  const month = params.m || new Date().toISOString().slice(0, 7);
+  const d = await api('/api/v2/calendar?month=' + month);
+  const [y, m] = month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate(), lead = (first.getDay() + 6) % 7;
+  const shift = (n) => { const x = new Date(y, m - 1 + n, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
+  const byDay = {}; d.events.forEach((e) => { (byDay[e.day] = byDay[e.day] || []).push(e); });
+  const todayKey = new Date().toISOString().slice(0, 7) === month ? new Date().getDate() : 0;
+  let cells = '';
+  for (let i = 0; i < lead; i++) cells += '<div class="cal-c empty"></div>';
+  for (let dd = 1; dd <= days; dd++) {
+    const ev = byDay[dd] || [];
+    cells += `<div class="cal-c${dd === todayKey ? ' today' : ''}"><div class="cal-d">${dd}</div>${ev.slice(0, 4).map((e) => `<a href="#/t/${encodeURIComponent(e.id)}" class="cal-e ${e.kind}" title="${h(e.name)}">${e.kind === 'prebid' ? 'Pre-bid · ' : ''}${h(e.name.slice(0, 34))}</a>`).join('')}${ev.length > 4 ? `<div class="muted small">+${ev.length - 4} more</div>` : ''}</div>`;
+  }
+  PAGE().innerHTML = `
+    <div class="page-head"><div><h1>Calendar</h1><div class="muted">Bid due dates and pre-bid dates · <span class="cal-e due" style="display:inline">due</span> <span class="cal-e prebid" style="display:inline">pre-bid</span></div></div>
+      <div class="row"><button class="btn" data-m="${shift(-1)}">‹</button><b>${first.toLocaleDateString('en-IN', {month: 'long', year: 'numeric'})}</b><button class="btn" data-m="${shift(1)}">›</button></div></div>
+    <div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => `<div class="cal-h">${x}</div>`).join('')}${cells}</div>`;
+  $$('[data-m]').forEach((b) => b.addEventListener('click', () => go('#/calendar?m=' + b.dataset.m)));
 }
 
 // ── Tender workspace ──────────────────────────────────────────────────────────
@@ -483,9 +590,12 @@ async function viewCompany() {
           <tr><td>${h(c.standard || k.replace(/_/g, ' ').toUpperCase())}${c.level ? ' L' + h(c.level) : ''}</td><td>${h(c.cert_no || c.benchmark_id || c.number || '')}</td><td class="nowrap">${h(c.valid_to || '')}</td><td>${h(c.status || '')}${c.alert ? `<div class="tsub">${h(c.alert)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <div class="card"><div class="card-head"><h2>People</h2><button class="btn sm" data-edit="emp">✎ Edit</button></div><dl class="kv">${[['On rolls', emp.total_confirmed], ['As on', emp.as_on], ['GIS staff', emp.gis_staff], ['IT / development', emp.it_dev_staff], ['Degree (category 1)', emp.category_1_degree], ['Technical (category 1)', emp.category_1_technical]].filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
     </div>
-    <div class="card flush" style="margin-top:14px"><div class="card-head" style="padding:14px 16px 0"><h2>Past experience (${(p.projects || []).length})</h2><button class="btn sm" data-edit="proj">✎ Edit</button></div>
-      <table><thead><tr><th>Project</th><th>Client</th><th>State</th><th>Role</th><th class="right">Value (₹ Cr)</th><th>Status</th></tr></thead><tbody>${(p.projects || []).map((x) => `
-        <tr><td><div class="tname">${h(x.name)}</div><div class="tsub">${h((x.tags || []).join(', '))}</div></td><td>${h(x.client)}</td><td>${h(x.state)}</td><td>${h(x.role)}</td><td class="right">${h(x.value_cr ?? '')}${x.value_confirm ? `<div class="tsub">${h(x.value_confirm)}</div>` : ''}</td><td>${h(x.status)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card" style="margin-top:14px" id="exp-card"></div>
+    <div class="card" style="margin-top:14px"><h2>Check an experience clause</h2>
+      <p class="muted small">Paste the past-experience clause from any RFP — see at once which of our projects meet it and whether it is Met, Conditional or Not met.</p>
+      <textarea id="xc-text" placeholder="e.g. The bidder should have completed at least 2 GIS projects of Rs 5 Cr each for Govt / ULB in the last 7 years"></textarea>
+      <div class="row" style="margin-top:8px"><label class="inline">Tender value ₹ Cr (for % clauses) <input id="xc-cost" type="number" step="0.1" style="width:90px"></label><button class="btn primary" id="xc-go">Check</button></div>
+      <div id="xc-out"></div></div>
     <div class="grid g2" style="margin-top:14px">
       <div class="card"><div class="card-head"><h2>Company documents</h2></div>
         ${coDocs.length ? `<ul class="list">${coDocs.slice().reverse().map((f) => `<li><span>📄 <a href="/vault/download/${h(f.id)}">${h(f.name)}</a><div class="tsub">${h(f.category)} · ${when(f.uploaded_at)}</div></span></li>`).join('')}</ul>` : '<div class="empty">No certificates or statements stored yet.</div>'}
@@ -494,6 +604,14 @@ async function viewCompany() {
         <div class="row"><input type="file" id="lf" accept=".docx"><button class="btn sm" id="lgo">Upload letterhead (.docx)</button></div></div>
     </div>`;
   wireCompanyEdit(p);
+  renderExperience(p);
+  $('#xc-go').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/v2/experience/check', {method: 'POST', json: {text: $('#xc-text').value, est_cost_cr: $('#xc-cost').value}});
+      const cls = {Met: 'info', Conditional: '', 'Not Met': 'bad'}[r.status] ?? '';
+      $('#xc-out').innerHTML = `<div class="alert ${cls}" style="margin-top:10px"><b>${h(r.status)}</b> — ${h(r.remark)}</div>`;
+    } catch (e) { toast(e.message, true); }
+  });
   $('#vgo').addEventListener('click', async () => {
     const f = $('#vf').files[0]; if (!f) return toast('Choose a file', true);
     const fd = new FormData(); fd.append('file', f);
@@ -504,6 +622,49 @@ async function viewCompany() {
     const fd = new FormData(); fd.append('file', f);
     await api('/letterhead/upload', {method: 'POST', body: fd}); toast('Letterhead saved'); viewCompany();
   });
+}
+
+// ── Past experience table (filter, sort, import) ─────────────────────────────
+const xstate = {q: '', dom: '', status: '', min: '', sort: 'value', dir: 'desc'};
+function renderExperience(p) {
+  const all = (p.projects || []).map((x, i) => ({...x, _i: i}));
+  const el = $('#exp-card');
+  const domOf = (x) => `${x.name} ${x.domain || ''} ${(x.tags || []).join(' ')}`.toLowerCase();
+  const yr = (x) => { const m = String(x.completion || x.go_live || x.fy || x.end || x.start || '').match(/20\d\d/g); return m ? Math.max(...m.map(Number)) : 0; };
+  const draw = () => {
+    let rows = all.filter((x) => (!xstate.q || `${x.name} ${x.client} ${x.state || ''}`.toLowerCase().includes(xstate.q.toLowerCase()))
+      && (!xstate.dom || domOf(x).includes(xstate.dom)) && (!xstate.status || String(x.status || '').toLowerCase().includes(xstate.status))
+      && (!xstate.min || Number(x.value_cr || 0) >= Number(xstate.min)));
+    const key = {value: (x) => Number(x.value_cr || 0), name: (x) => String(x.name).toLowerCase(), client: (x) => String(x.client || '').toLowerCase(), year: yr, state: (x) => String(x.state || '')}[xstate.sort];
+    rows.sort((a, b) => (key(a) > key(b) ? 1 : key(a) < key(b) ? -1 : 0) * (xstate.dir === 'desc' ? -1 : 1));
+    const th = (k, l) => `<th class="sortable${xstate.sort === k ? ' on' : ''}" data-xs="${k}">${l}${xstate.sort === k ? (xstate.dir === 'desc' ? ' ▼' : ' ▲') : ''}</th>`;
+    const tot = rows.reduce((a, x) => a + Number(x.value_cr || 0), 0);
+    const imp = p.project_register_imported;
+    el.innerHTML = `<div class="card-head"><h2>Past experience (${rows.length} of ${all.length} · ${cr(tot)})</h2>
+        <div class="row"><button class="btn sm" data-edit="proj">✎ Edit</button><label class="btn sm">⬆ Import project register (Excel)<input type="file" id="reg-f" accept=".xlsx,.csv" hidden></label></div></div>
+      ${imp ? `<p class="muted small">Register imported ${h(imp.on)} from ${h(imp.file)} — ${h(imp.added)} added, ${h(imp.merged)} matched existing. Imported rows are marked “verify” until their values are checked against the work order.</p>` : '<div class="alert info">Only the detailed projects are on record. Import your project register Excel (e.g. Nascent_Project_Document_Register.xlsx) so every eligibility check can use all past projects.</div>'}
+      <div class="filters" style="margin-bottom:8px"><input id="x-q" placeholder="Search project, client, state" value="${h(xstate.q)}" style="width:220px">
+        <select id="x-dom"><option value="">Any kind</option>${[['gis', 'GIS'], ['erp', 'ERP'], ['portal', 'Portal / website'], ['web', 'Web app'], ['mobile', 'Mobile'], ['survey', 'Survey'], ['social', 'Social media'], ['data center', 'Data centre'], ['smart city', 'Smart city'], ['development plan', 'Dev. plan']].map(([v, l]) => `<option value="${v}" ${xstate.dom === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <select id="x-st"><option value="">Any status</option>${[['complet', 'Completed'], ['go-live', 'Go-live / O&M'], ['going', 'Ongoing']].map(([v, l]) => `<option value="${v}" ${xstate.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <label class="inline">Min ₹ Cr <input id="x-min" type="number" step="0.1" value="${h(xstate.min)}" style="width:80px"></label></div>
+      <div style="overflow-x:auto;max-height:560px;overflow-y:auto"><table><thead><tr>${th('name', 'Project')}${th('client', 'Client')}${th('state', 'State')}<th>Role</th>${th('value', '₹ Cr')}${th('year', 'Year')}<th>Status</th></tr></thead><tbody>${rows.map((x) => `
+        <tr><td><div class="tname">${h(x.name)}</div><div class="tsub">${h(x.domain || (x.tags || []).join(', '))}${x.verify || x.value_confirm ? ' · <span style="color:var(--cond)">verify</span>' : ''}${x.work_order ? ' · WO on file' : ''}</div></td>
+        <td>${h(x.client && x.client !== x.name ? x.client : '')}</td><td>${h(x.state || '')}</td><td>${h(x.role || 'Solo')}</td>
+        <td class="right">${h(x.value_cr ?? '')}</td><td>${yr(x) || h(x.fy || '')}</td><td>${h(x.status || '')}</td></tr>`).join('')}</tbody></table></div>`;
+    $('#x-q').addEventListener('change', (e) => { xstate.q = e.target.value; draw(); });
+    $('#x-dom').addEventListener('change', (e) => { xstate.dom = e.target.value; draw(); });
+    $('#x-st').addEventListener('change', (e) => { xstate.status = e.target.value; draw(); });
+    $('#x-min').addEventListener('change', (e) => { xstate.min = e.target.value; draw(); });
+    $$('[data-xs]', el).forEach((t) => t.addEventListener('click', () => { const k = t.dataset.xs; xstate.dir = xstate.sort === k ? (xstate.dir === 'asc' ? 'desc' : 'asc') : (k === 'value' || k === 'year' ? 'desc' : 'asc'); xstate.sort = k; draw(); }));
+    $('[data-edit=proj]', el).addEventListener('click', () => wireCompanyEdit.editors.proj());
+    $('#reg-f').addEventListener('change', async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const fd = new FormData(); fd.append('file', f);
+      try { const r = await api('/api/v2/profile/import-projects', {method: 'POST', body: fd}); toast(`${r.added} projects added, ${r.merged} matched existing — ${r.total} on record`); viewCompany(); }
+      catch (x) { toast(x.message, true); }
+    });
+  };
+  draw();
 }
 
 // ── Company editing ───────────────────────────────────────────────────────────
@@ -597,7 +758,8 @@ function wireCompanyEdit(p) {
       });
     },
   };
-  $$('[data-edit]').forEach((b) => b.addEventListener('click', () => ed[b.dataset.edit]()));
+  wireCompanyEdit.editors = ed;
+  $$('[data-edit]').forEach((b) => { if (!b.closest('#exp-card')) b.addEventListener('click', () => ed[b.dataset.edit]()); });
 }
 
 // ── Settings ──────────────────────────────────────────────────────────────────
@@ -608,7 +770,12 @@ async function viewSettings() {
     <div class="grid g2">
       <div class="card"><h2>AI (Gemini, free tier)</h2>
         <dl class="kv"><dt>Keys configured</dt><dd>${s.ai.keys.length ? s.ai.keys.map((k) => `${h(k.preview)}${k.cooling ? ' <span class="chip v-CONDITIONAL">resting</span>' : ''}`).join('<br>') : '<b class="err">none</b>'}</dd>
-          <dt>Model order</dt><dd>${h(s.ai.models.join(' → '))}</dd></dl>
+          <dt>Model order</dt><dd>${h(s.ai.models.join(' → '))}</dd>
+          <dt>Thinking</dt><dd>${h(s.ai.thinking)} (lower = fewer tokens)</dd>
+          <dt>Used today</dt><dd>${(s.ai.usage.today.input + s.ai.usage.today.output + s.ai.usage.today.thinking).toLocaleString('en-IN')} tokens in ${s.ai.usage.today.calls} calls
+            <div class="tsub">input ${s.ai.usage.today.input.toLocaleString('en-IN')} · output ${s.ai.usage.today.output.toLocaleString('en-IN')} · thinking ${s.ai.usage.today.thinking.toLocaleString('en-IN')}</div>
+            ${Object.keys(s.ai.usage.today.by_task || {}).length ? `<div class="tsub">by task: ${Object.entries(s.ai.usage.today.by_task).map(([k, v]) => `${h(k)} ${Number(v).toLocaleString('en-IN')}`).join(' · ')}</div>` : ''}</dd></dl>
+        ${s.ai.usage.days.length ? `<h3 style="margin-top:12px">Last 14 days (tokens)</h3>${bars(s.ai.usage.days.map((x) => [x.day.slice(5), x.input + x.output + x.thinking]), {fmt: (v) => Number(v).toLocaleString('en-IN')})}` : ''}
         <label style="margin-top:12px">Add Gemini keys (one per line — replaces keys saved here; keys set on Render stay)<textarea id="keys" placeholder="AIza…"></textarea></label>
         <div class="row" style="margin-top:10px"><button class="btn primary" id="ksave">Save keys</button><button class="btn" id="ktest">Test AI</button><span id="kres" class="small"></span></div>
         <p class="muted small">Free keys: aistudio.google.com → Get API key. Two or three keys from different Google accounts avoid “busy” errors.</p></div>
@@ -644,7 +811,15 @@ async function route() {
   try {
     if (parts[0] === 't' && parts[1]) return await viewTender(parts[1], parts[2]);
     const views = {today: viewToday, tracker: viewTracker, results: viewResults, company: viewCompany, settings: viewSettings};
-    if (name === 'tenders') return await viewTenders({verdict: params.verdict || '', status: params.status || '', due: params.due || '', q: params.q || tstate.q});
+    if (name === 'dashboard') return await viewDashboard(params);
+    if (name === 'calendar') return await viewCalendar(params);
+    if (name === 'tenders') {
+      const p = {q: params.q || tstate.q};
+      ['verdict', 'status', 'due', 'state'].forEach((k) => { if (params[k] !== undefined) p[k] = params[k]; });
+      if (params.archived !== undefined) p.archived = Number(params.archived);
+      if (Object.keys(params).length) Object.assign(p, {page: 1});
+      return await viewTenders(p);
+    }
     await (views[name] || viewToday)();
   } catch (e) {
     PAGE().innerHTML = `<div class="alert bad">${h(e.message)}</div>`;

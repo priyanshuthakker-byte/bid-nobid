@@ -29,7 +29,10 @@ import company
 logger = logging.getLogger(__name__)
 CONFIG_PATH = Path(__file__).parent / "config.json"
 
-MAX_GEMINI_INPUT_CHARS = 200_000
+# ~90k characters ≈ 22k tokens. Whole RFPs (200k+ chars) were sent to every call before — the main token drain.
+MAX_GEMINI_INPUT_CHARS = int(os.environ.get("GEMINI_MAX_INPUT_CHARS", "90000"))
+# Thinking tokens are billed as output and slow the call (timeouts → re-sends). Keep them low for document work.
+GEMINI_THINKING = os.environ.get("GEMINI_THINKING", "low").strip().lower()   # minimal | low | medium | high | off
 MAX_GROQ_INPUT_CHARS = 18_000
 MAX_OUTPUT_TOKENS = 8192
 
@@ -143,39 +146,107 @@ class AllModelsFailed(Exception):
         self.all_429 = all_429
 
 
+class AITimeout(Exception):
+    """The model took too long. The request may already have been billed, so it is NOT re-sent elsewhere."""
+
+
+# ── token meter (data/ai_usage.json: per-day totals, shown in Settings) ──────
+_USAGE_FILE = Path(__file__).parent / "data" / "ai_usage.json"
+_usage_lock = __import__("threading").Lock()
+
+
+def _record_usage(model: str, meta: Dict, label: str = ""):
+    try:
+        day = _time_module.strftime("%Y-%m-%d")
+        with _usage_lock:
+            data = json.loads(_USAGE_FILE.read_text(encoding="utf-8")) if _USAGE_FILE.exists() else {}
+            d = data.setdefault(day, {"calls": 0, "input": 0, "output": 0, "thinking": 0, "by_task": {}})
+            d["calls"] += 1
+            d["input"] += int(meta.get("promptTokenCount", 0) or 0)
+            d["output"] += int(meta.get("candidatesTokenCount", 0) or 0)
+            d["thinking"] += int(meta.get("thoughtsTokenCount", 0) or 0)
+            if label:
+                d["by_task"][label] = d["by_task"].get(label, 0) + int(meta.get("totalTokenCount", 0) or 0)
+            for old_day in sorted(data)[:-30]:     # keep 30 days
+                data.pop(old_day, None)
+            _USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            _USAGE_FILE.write_text(json.dumps(data), encoding="utf-8")
+    except Exception as e:
+        logger.warning(f"usage record failed: {e}")
+
+
+def usage_summary() -> Dict:
+    try:
+        data = json.loads(_USAGE_FILE.read_text(encoding="utf-8")) if _USAGE_FILE.exists() else {}
+    except Exception:
+        data = {}
+    today = data.get(_time_module.strftime("%Y-%m-%d"), {"calls": 0, "input": 0, "output": 0, "thinking": 0, "by_task": {}})
+    return {"today": today, "days": [{"day": k, **{x: v.get(x, 0) for x in ("calls", "input", "output", "thinking")}}
+                                      for k, v in sorted(data.items())[-14:]]}
+
+
+_current_task = __import__("contextvars").ContextVar("ai_task", default="")
+
+
+def _thinking_for(model: str) -> Optional[Dict]:
+    if GEMINI_THINKING in ("off", "none", ""):
+        return None
+    level = "minimal" if "lite" in model and GEMINI_THINKING == "low" else GEMINI_THINKING
+    return {"thinkingLevel": level}
+
+
 def call_gemini(prompt: str, api_key: str, json_mode: bool = True, max_tokens: int = MAX_OUTPUT_TOKENS, timeout: int = 180) -> str:
-    """Try each model in order; raise AllModelsFailed if none answers."""
+    """Try each model in order; raise AllModelsFailed if none answers.
+    Only HTTP errors move on to the next model (Google does not bill those). A timeout stops here."""
     last_error, codes = None, []
     for model in GEMINI_MODELS:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        gen = {"temperature": 0.1, "maxOutputTokens": max_tokens}
-        if json_mode:
-            gen["responseMimeType"] = "application/json"
-        body = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}).encode("utf-8")
-        # key in header, not URL — keeps it out of proxy / access logs
-        req = urllib.request.Request(url, data=body, method="POST",
-                                     headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-            parts = result["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts)
-            logger.info(f"Gemini OK: {model}")
-            return text
-        except urllib.error.HTTPError as e:
+        thinking = _thinking_for(model)
+        for attempt in (1, 2):
+            gen = {"temperature": 0.1, "maxOutputTokens": max_tokens}
+            if json_mode:
+                gen["responseMimeType"] = "application/json"
+            if thinking and attempt == 1:
+                gen["thinkingConfig"] = thinking
+            body = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen}).encode("utf-8")
+            # key in header, not URL — keeps it out of proxy / access logs
+            req = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
             try:
-                e.read()
-            except Exception:
-                pass
-            codes.append(e.code)
-            last_error = f"{model}: HTTP {e.code}"
-            if e.code in (400, 404, 429, 500, 503):
-                continue
-            raise
-        except Exception as e:
-            last_error = f"{model}: {e}"
-            codes.append(0)
-            continue
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    result = json.loads(resp.read().decode("utf-8"))
+                _record_usage(model, result.get("usageMetadata", {}) or {}, _current_task.get())
+                cand = (result.get("candidates") or [{}])[0]
+                parts = (cand.get("content") or {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+                if not text:
+                    raise RuntimeError(f"empty answer (finish: {cand.get('finishReason', '?')})")
+                logger.info(f"Gemini OK: {model}")
+                return text
+            except urllib.error.HTTPError as e:
+                try:
+                    detail = e.read().decode("utf-8", "ignore")[:300]
+                except Exception:
+                    detail = ""
+                if e.code == 400 and attempt == 1 and "thinking" in body.decode("utf-8", "ignore") and "hinking" in detail:
+                    continue          # this model does not take thinkingLevel — same model, without it
+                codes.append(e.code)
+                last_error = f"{model}: HTTP {e.code}"
+                if e.code in (400, 404, 429, 500, 503):
+                    break
+                raise
+            except (TimeoutError, __import__("socket").timeout) as e:
+                raise AITimeout(f"{model} took longer than {timeout}s — not re-sent to save tokens") from e
+            except urllib.error.URLError as e:
+                if "timed out" in str(e.reason).lower():
+                    raise AITimeout(f"{model} took longer than {timeout}s — not re-sent to save tokens") from e
+                last_error = f"{model}: {e}"
+                codes.append(0)
+                break
+            except Exception as e:
+                last_error = f"{model}: {e}"
+                codes.append(0)
+                break
     raise AllModelsFailed(f"All Gemini models failed. Last error: {last_error}",
                           all_429=bool(codes) and all(c == 429 for c in codes))
 
@@ -230,6 +301,8 @@ def generate_text(prompt: str, json_mode: bool = False, max_tokens: int = MAX_OU
             if e.all_429:
                 _mark_key_cooling(k)
             errors.append(str(e))
+        except AITimeout:
+            raise                 # do not send the same big prompt again with another key
         except Exception as e:
             errors.append(str(e))
     g = get_groq_key()
@@ -317,7 +390,49 @@ RULES:
 
 
 def prepare_text(full_text: str, limit: int = MAX_GEMINI_INPUT_CHARS) -> str:
-    return full_text if len(full_text) <= limit else smart_chunk(full_text, limit)
+    return full_text if len(full_text) <= limit else focus_text(full_text, ["pq", "tq", "dates", "money", "scope"], limit)
+
+
+FOCUS = {
+    "pq": ["Pre-Qualification", "Pre Qualification", "Prequalification", "Eligibility Criteria", "Qualifying Criteria",
+           "Minimum Eligibility", "Qualification Criteria", "Eligibility Condition"],
+    "tq": ["Technical Evaluation", "Evaluation Criteria", "Marking Scheme", "Technical Score", "Evaluation Methodology",
+           "Technical Qualification", "QCBS", "Scoring"],
+    "scope": ["Scope of Work", "Scope of Services", "Scope of the Project", "Deliverables", "Functional Requirement", "Terms of Reference"],
+    "dates": ["Schedule of Bidding", "Important Dates", "Key Dates", "Pre-Bid", "Pre Bid", "Bid Submission", "Data Sheet", "NIT"],
+    "money": ["EMD", "Earnest Money", "Bid Security", "Tender Fee", "Performance Security", "Payment Terms", "Payment Schedule"],
+    "forms": ["Annexure", "Format", "Form ", "Declaration", "Affidavit", "Undertaking", "Cover Letter"],
+    "team": ["Key Personnel", "Manpower", "Team Composition", "Resource Deployment", "Curriculum Vitae", "CV "],
+}
+
+
+def focus_text(full_text: str, topics, limit: int = MAX_GEMINI_INPUT_CHARS) -> str:
+    """Keep the opening pages plus every passage around the headings a task needs.
+    Cuts a 300-page RFP to the parts that matter instead of sending all of it."""
+    if len(full_text) <= limit:
+        return full_text
+    low = full_text.lower()
+    head = min(8000, limit // 8)
+    spans = [(0, head)]
+    per_topic = max(6000, (limit - head) // max(1, len(topics)))
+    for t in topics:
+        budget = per_topic
+        hits = sorted({m.start() for kw in FOCUS.get(t, [t]) for m in re.finditer(re.escape(kw.lower()), low)})
+        for i in hits:
+            if budget <= 0:
+                break
+            win = min(budget, 9000)
+            spans.append((max(0, i - 300), min(len(full_text), i + win)))
+            budget -= win
+    spans.sort()
+    merged = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    out = "\n\n[...]\n\n".join(full_text[a:b] for a, b in merged)
+    return out[:limit]
 
 
 def smart_chunk(full_text: str, limit: int = MAX_GEMINI_INPUT_CHARS) -> str:
@@ -468,7 +583,11 @@ def analyze_with_gemini(full_text: str, prebid_passed: bool = False,
         except Exception:
             pass
     try:
-        result = generate_json(prompt)
+        _tok = _current_task.set("analysis")
+        try:
+            result = generate_json(prompt)
+        finally:
+            _current_task.reset(_tok)
     except Exception as e:
         logger.error(f"AI analysis failed: {e}")
         return _rule_fallback(full_text, prebid_passed, f"AI unavailable ({str(e)[:120]}) — rule-based analysis used")

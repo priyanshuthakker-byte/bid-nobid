@@ -232,24 +232,17 @@ def call_gemini_chat(messages: List[Dict], context: str, api_key: str) -> str:
         conversation += role + ": " + str(msg.get("content","")) + "\n\n"
     conversation += "ASSISTANT:"
 
-    models = ["gemini-2.0-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash-latest"]
-    for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        payload = json.dumps({
-            "contents": [{"parts": [{"text": conversation}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 600},
-        }).encode("utf-8")
+    # same key rotation, current models, low thinking and token meter as the rest of the app
+    try:
+        from ai_analyzer import _current_task, generate_text
+        tok = _current_task.set("assistant")
         try:
-            req = urllib.request.Request(url, data=payload,
-                headers={"Content-Type":"application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-            return result["candidates"][0]["content"]["parts"][0]["text"]
-        except urllib.error.HTTPError as e:
-            if e.code in [429, 404, 503]: continue
-            return f"API error {e.code}"
-        except Exception:
-            continue
+            return generate_text(conversation, json_mode=False, max_tokens=800).strip()
+        finally:
+            _current_task.reset(tok)
+    except Exception as e:
+        logger_msg = str(e)[:200]
+        print(f"assistant AI failed: {logger_msg}")
 
     # Groq fallback
     cfg = load_config()

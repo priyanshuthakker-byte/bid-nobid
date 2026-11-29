@@ -100,7 +100,7 @@ Today: {date.today().strftime('%d-%b-%Y')}. Pre-bid window: {window}.
 {RULES}
 
 COMPANY PROFILE (only source of Nascent facts):
-{common.profile_block()}
+{common.profile_block(text[:40000])}
 
 ALREADY EXTRACTED (use, but the RFP text below governs):
 tender_no={tender.get('tender_no','')} | org={tender.get('org_name','')} | deadline={tender.get('bid_submission_date') or tender.get('deadline','')}
@@ -300,13 +300,13 @@ def build_docx(d: Dict, tender: Dict) -> bytes:
 
 
 def run(tid: str, tender: Dict, progress=lambda m: None) -> Dict:
-    text = common.tender_text(tid, tender)
+    text = common.tender_text(tid, tender, skill="bnb")
     used_ai = True
     if len(text) < 500:
         raise RuntimeError("Full tender text not found. Upload the tender documents on Analyse once, then run this again.")
     progress("AI is reading the full tender (Bid/No-Bid rules)…")
     try:
-        d = common.ask(build_prompt(tender, text))
+        d = common.ask(build_prompt(tender, text), task="bnb")
     except Exception as e:
         progress(f"AI unavailable ({str(e)[:80]}) — building from the rule-based analysis")
         d, used_ai = from_analysis(tender), False

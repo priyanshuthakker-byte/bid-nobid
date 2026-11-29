@@ -6,12 +6,13 @@ they drop out of the lists unless ?archived=1 is asked for, but are never delete
 Who-did-what is written to the activity log (data/activity.json, backed up to Drive).
 """
 import json
+import re
 import threading
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 import auth
@@ -180,7 +181,9 @@ def today():
 # ── Tenders list ─────────────────────────────────────────────────────────────
 @router.get("/tenders")
 def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0, gem: str = "",
-            sort: str = "deadline", page: int = 1, size: int = 50, due: int = -1):
+            sort: str = "deadline", page: int = 1, size: int = 50, due: int = -1, state: str = "", org: str = "",
+            min_value: float = 0, max_value: float = 0, domain: str = "", dir: str = "asc", owner: str = "",
+            analysed: str = ""):
     size = max(5, min(size, 200))
     rows = [summary(k, t) for k, t in _all().items()]
     if not archived:
@@ -193,6 +196,23 @@ def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0,
     if status:
         want = {s.strip() for s in status.split(",")}
         rows = [r for r in rows if r["status"] in want]
+    if state:
+        want = {x.strip().lower() for x in state.split(",")}
+        rows = [r for r in rows if r["state"].lower() in want]
+    if org:
+        rows = [r for r in rows if org.lower() in r["org"].lower()]
+    if min_value:
+        rows = [r for r in rows if r["value_cr"] >= min_value]
+    if max_value:
+        rows = [r for r in rows if 0 < r["value_cr"] <= max_value]
+    if owner:
+        rows = [r for r in rows if owner.lower() in (r["assigned_to"] or "").lower()]
+    if analysed in ("0", "1"):
+        rows = [r for r in rows if r["analysed"] == (analysed == "1")]
+    if domain:
+        import experience
+        want = {d.strip() for d in domain.split(",")}
+        rows = [r for r in rows if experience.criterion_domains(r["name"] + " " + r["org"]) & want]
     if due >= 0:
         rows = [r for r in rows if r["days_left"] is not None and 0 <= r["days_left"] <= due]
     if gem in ("0", "1"):
@@ -203,19 +223,121 @@ def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0,
                                        for w in words)]
     key = {
         "deadline": lambda r: (r["days_left"] if r["days_left"] is not None else 9999),
-        "value": lambda r: -r["value_cr"],
+        "value": lambda r: r["value_cr"],
         "org": lambda r: r["org"].lower(),
         "verdict": lambda r: ["BID", "CONDITIONAL", "REVIEW", "NO-BID"].index(r["verdict"]) if r["verdict"] in
         ["BID", "CONDITIONAL", "REVIEW", "NO-BID"] else 9,
+        "name": lambda r: r["name"].lower(),
+        "state": lambda r: r["state"].lower(),
+        "status": lambda r: STAGES.index(r["status"]) if r["status"] in STAGES else 99,
+        "id": lambda r: r["id"],
     }.get(sort, lambda r: (r["days_left"] if r["days_left"] is not None else 9999))
-    rows.sort(key=key)
+    rows.sort(key=key, reverse=(dir == "desc"))
     total = len(rows)
     page = max(1, page)
-    facets = {}
+    facets, states = {}, {}
     for r in rows:
         facets[r["verdict"]] = facets.get(r["verdict"], 0) + 1
+        if r["state"]:
+            states[r["state"]] = states.get(r["state"], 0) + 1
     return {"total": total, "page": page, "size": size, "pages": max(1, -(-total // size)),
-            "facets": facets, "items": rows[(page - 1) * size: page * size]}
+            "facets": facets, "states": sorted(states.items(), key=lambda x: -x[1])[:40],
+            "value_cr": round(sum(r["value_cr"] for r in rows), 2), "items": rows[(page - 1) * size: page * size]}
+
+
+@router.post("/tenders/bulk")
+def tenders_bulk(body: dict = Body(...)):
+    """Same change for many tenders at once (stage, verdict, owner, archive)."""
+    ids = [str(i) for i in body.get("ids", [])][:500]
+    change = {k: v for k, v in (body.get("set") or {}).items() if k in ("status", "verdict", "assigned_to", "archived")}
+    if not ids or not change:
+        raise HTTPException(400, "Choose tenders and a change")
+    m = M()
+    with m.db_lock:
+        db = m.load_db()
+        n = 0
+        for i in ids:
+            t = db["tenders"].get(i)
+            if not t:
+                continue
+            t.update(change)
+            if "status" in change:
+                t["stage"] = change["status"]
+                t["status_updated_at"] = datetime.now().isoformat()
+            if "verdict" in change:
+                t["verdict_manual"] = True
+            n += 1
+        m.save_db(db)
+    log_activity("", f"Bulk change on {n} tenders: " + ", ".join(f"{k} → {v}" for k, v in change.items()))
+    return {"status": "ok", "changed": n}
+
+
+# ── Dashboard ────────────────────────────────────────────────────────────────
+@router.get("/dashboard")
+def dashboard(archived: int = 0):
+    from datetime import timedelta
+    db = _all()
+    rows = [(summary(k, t), t) for k, t in db.items()]
+    live = [(r, t) for r, t in rows if archived or not r["archived"]]
+    by = lambda key: sorted(({} if False else __import__("collections").Counter(key(r) for r, _ in live)).items(), key=lambda x: -x[1])
+    verdict = dict(by(lambda r: r["verdict"]))
+    stage = [(s, sum(1 for r, _ in rows if r["status"] == s)) for s in STAGES]
+    states = by(lambda r: r["state"] or "—")[:12]
+    orgs = by(lambda r: r["org"] or "—")[:12]
+    val_state = {}
+    for r, _ in live:
+        val_state[r["state"] or "—"] = val_state.get(r["state"] or "—", 0) + r["value_cr"]
+    today = date.today()
+    weeks = []
+    for w in range(8):
+        a, b = today + timedelta(days=7 * w), today + timedelta(days=7 * w + 6)
+        n = [r for r, _ in rows if r["days_left"] is not None and 7 * w <= r["days_left"] <= 7 * w + 6]
+        weeks.append({"label": a.strftime("%d %b"), "to": b.strftime("%d %b"), "count": len(n),
+                      "bid": sum(1 for r in n if r["verdict"] in ("BID", "CONDITIONAL"))})
+    buckets = [("< 50 L", 0, 0.5), ("50 L–2 Cr", 0.5, 2), ("2–10 Cr", 2, 10), ("10–50 Cr", 10, 50), ("50 Cr +", 50, 1e9)]
+    value = [(lbl, sum(1 for r, _ in live if lo <= r["value_cr"] < hi)) for lbl, lo, hi in buckets]
+    import experience
+    doms = {}
+    for r, _ in live:
+        for d in experience.criterion_domains(r["name"]) or {"other"}:
+            doms[d] = doms.get(d, 0) + 1
+    emd_blocked = 0.0
+    for r, t in rows:
+        if r["status"] in ("Submitted", "Under Evaluation"):
+            try:
+                emd_blocked += float(str(t.get("emd", "0")).replace(",", "") or 0)
+            except Exception:
+                pass
+    try:
+        from ai_analyzer import usage_summary
+        ai = usage_summary()
+    except Exception:
+        ai = {}
+    res = results()
+    return {"counts": {"tenders": len(live), "value_cr": round(sum(r["value_cr"] for r, _ in live), 1),
+                       "bid": verdict.get("BID", 0), "conditional": verdict.get("CONDITIONAL", 0),
+                       "nobid": verdict.get("NO-BID", 0), "review": verdict.get("REVIEW", 0),
+                       "won": res["won"], "submitted": res["submitted"], "win_rate": res["win_rate"]},
+            "verdict": verdict, "stage": stage, "states": states, "orgs": orgs,
+            "value_by_state": sorted(((k, round(v, 1)) for k, v in val_state.items()), key=lambda x: -x[1])[:10],
+            "weeks": weeks, "value_buckets": value, "domains": sorted(doms.items(), key=lambda x: -x[1]),
+            "emd_blocked": emd_blocked, "ai": ai}
+
+
+@router.get("/calendar")
+def calendar(month: str = ""):
+    """Bid due dates and pre-bid dates for one month (YYYY-MM)."""
+    from skills.common import parse_date
+    y, m = (int(x) for x in (month or date.today().strftime("%Y-%m")).split("-"))
+    events = []
+    for k, t in _all().items():
+        r = summary(k, t)
+        for kind, raw in (("due", r["deadline"]), ("prebid", r["prebid_date"])):
+            d = parse_date(raw)
+            if d and d.year == y and d.month == m:
+                events.append({"day": d.day, "kind": kind, "id": r["id"], "name": r["name"][:80], "verdict": r["verdict"],
+                               "status": r["status"]})
+    return {"month": f"{y:04d}-{m:02d}", "events": sorted(events, key=lambda e: e["day"])}
 
 
 # ── Tender workspace ─────────────────────────────────────────────────────────
@@ -317,7 +439,7 @@ def activity_route(tid: str = "", limit: int = 100):
 # ── Settings (no key values ever leave the server) ───────────────────────────
 @router.get("/settings")
 def settings_view(request: Request):
-    from ai_analyzer import GEMINI_MODELS, _is_key_cooling, get_all_api_keys
+    from ai_analyzer import GEMINI_MODELS, GEMINI_THINKING, _is_key_cooling, get_all_api_keys, usage_summary
     keys = get_all_api_keys()
     try:
         import gdrive_sync
@@ -330,7 +452,8 @@ def settings_view(request: Request):
     except Exception:
         version = "8"
     return {"ai": {"keys": [{"preview": f"key {i + 1} · …{k[-4:]}", "cooling": bool(_is_key_cooling(k))}
-                            for i, k in enumerate(keys)], "models": list(GEMINI_MODELS)},
+                            for i, k in enumerate(keys)], "models": list(GEMINI_MODELS),
+                   "thinking": GEMINI_THINKING, "usage": usage_summary()},
             "drive": drive, "login": auth.enabled(), "user": auth.user_from_request(request) or "", "version": version}
 
 
@@ -404,3 +527,144 @@ def profile_save(body: dict = Body(...)):
         pass
     log_activity("", "Company profile updated: " + ", ".join(sorted(edits)))
     return {"status": "ok", "drive": drive}
+
+
+# ── Project register import (Excel) → past experience used by every eligibility check ──
+_STATE_HINTS = [("pimpri", "Maharashtra"), ("pcmc", "Maharashtra"), ("pcscl", "Maharashtra"), ("mcgm", "Maharashtra"),
+                ("cidco", "Maharashtra"), ("karnataka", "Karnataka"), ("keltron", "Kerala"), ("kbjnl", "Karnataka"),
+                ("kvic", "National"), ("khadi", "National"), ("ncert", "National"), ("cbse", "National"), ("ciet", "National"),
+                ("inflibnet", "National"), ("ministry", "National"), ("(mot)", "National"), ("mot-", "National"),
+                ("negd", "National"), ("dgde", "National"), ("bharat coking", "Jharkhand"), ("daman", "DNH & DD"),
+                ("dda", "Delhi"), ("uppcl", "Uttar Pradesh"), ("isro", "National"), ("isha foundation", "Tamil Nadu"),
+                ("adani power maharashtra", "Maharashtra"), ("mp madhyam", "Madhya Pradesh")]
+_PRIVATE = ("adani", "suzlon", "torrent", "cadila", "zydus", "isha foundation", "nirma", "sunplast", "agatsu", "woods @",
+            "gujarat info petro")
+
+
+def _cell(row, idx):
+    if idx is None or idx >= len(row):
+        return ""
+    v = row[idx]
+    if v is None:
+        return ""
+    if hasattr(v, "strftime"):
+        return v.strftime("%d-%m-%Y")
+    return str(v).strip()
+
+
+def parse_project_register(data: bytes, filename: str = "") -> list:
+    """Read a project register (xlsx / csv). Header row is found by its 'Project Name' column."""
+    import csv
+    import io
+    rows = []
+    if filename.lower().endswith(".csv"):
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig", "ignore"))))
+    else:
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        best = None
+        for ws in wb.worksheets:
+            r = [list(x) for x in ws.iter_rows(values_only=True)]
+            if any(any(str(c or "").strip().lower() in ("project name", "name of project", "project") for c in row) for row in r[:15]):
+                best = r
+                break
+        rows = best or [list(x) for x in wb.worksheets[0].iter_rows(values_only=True)]
+    hdr_i = next((i for i, r in enumerate(rows[:20]) if any(str(c or "").strip().lower() in ("project name", "name of project", "project")
+                                                             for c in r)), None)
+    if hdr_i is None:
+        raise HTTPException(400, "Could not find a 'Project Name' column in the file")
+    hdr = [str(c or "").strip().lower() for c in rows[hdr_i]]
+
+    def col(*names, exclude=()):
+        for n in names:
+            for i, h in enumerate(hdr):
+                if n in h and not any(x in h for x in exclude):
+                    return i
+        return None
+    C = {"name": col("project name", "name of project", "project"), "client": col("client (full", "client name", "client", exclude=("short", "type", "contact")),
+         "client_type": col("client type"), "state": col("state"), "domain": col("domain", "category"), "status": col("status"),
+         "role": col("nascent role", "role"), "partner": col("consortium partner", "partner"), "tender_no": col("tender no"),
+         "loi": col("loi"), "work_order": col("wo no", "work order"), "start": col("start"), "go_live": col("go-live", "go live"),
+         "completion": col("completion"), "fy": col("duration", "financial year", "fy"),
+         "value_cr": col("contract value", "value (rs cr", "value"), "scope": col("scope"), "technology": col("technology"),
+         "area": col("area / scale", "scale"), "contact": col("client contact"), "docs": col("supporting docs", "documents"),
+         "gem": col("gem contract"), "notes": col("remarks", "notes")}
+    out = []
+    for r in rows[hdr_i + 1:]:
+        name = _cell(r, C["name"])
+        if not name or name.lower().startswith(("total", "#")):
+            continue
+        p = {k: _cell(r, i) for k, i in C.items() if i is not None}
+        p = {k: v for k, v in p.items() if v not in ("", "None")}
+        p["name"] = name
+        p.setdefault("client", name)
+        try:
+            p["value_cr"] = round(float(str(p.get("value_cr", "0")).replace(",", "") or 0), 3)
+        except Exception:
+            p["value_cr"] = 0
+        low = (p["name"] + " " + p["client"]).lower()
+        hint = next((st for k, st in _STATE_HINTS if k in low), None)
+        if hint:
+            p["state"] = hint
+        if any(k in low for k in _PRIVATE):
+            p["client_type"] = "Private"
+        elif not p.get("client_type"):
+            import experience
+            p["client_type"] = "Govt" if experience.is_govt(p) else ""
+        role = p.get("role", "")
+        p["role"] = role or ("Sub-contractor" if "through" in low or "thru" in low else "Solo")
+        status = p.get("status", "")
+        p["status"] = ("Ongoing" if "going" in status.lower() else status or "Completed")
+        p["tags"] = [t.strip() for t in re.split(r"[+,/&]", p.get("domain", "")) if t.strip()]
+        if "found (see" in p.get("work_order", "").lower():
+            p["work_order"] = "on file"
+        p["source"] = "register"
+        p["verify"] = True
+        out.append(p)
+    return out
+
+
+@router.post("/profile/import-projects")
+async def import_projects(file: UploadFile = File(...)):
+    import company
+    data = await file.read()
+    rows = parse_project_register(data, file.filename or "")
+    if not rows:
+        raise HTTPException(400, "No project rows found")
+    prof = json.loads(company.PROFILE_PATH.read_text(encoding="utf-8"))
+    detailed = [p for p in prof.get("projects", []) if p.get("source") != "register"]
+
+    import experience
+    same = experience.same_project
+    added, merged = [], 0
+    for r in rows:
+        twin = next((d for d in detailed if same(d, r)), None)
+        if twin:
+            for k in ("fy", "docs", "work_order", "go_live", "completion", "domain", "client_type", "state"):
+                if r.get(k) and not twin.get(k):
+                    twin[k] = r[k]
+            merged += 1
+        else:
+            added.append(r)
+    prof["projects"] = detailed + added
+    prof["project_register_imported"] = {"file": file.filename, "on": datetime.now().strftime("%d-%m-%Y"),
+                                         "rows": len(rows), "added": len(added), "merged": merged}
+    profile_save({"projects": prof["projects"]})
+    # profile_save merges lists by replacing; keep the import note too
+    prof2 = json.loads(company.PROFILE_PATH.read_text(encoding="utf-8"))
+    prof2["project_register_imported"] = prof["project_register_imported"]
+    company.PROFILE_PATH.write_text(json.dumps(prof2, indent=2, ensure_ascii=False), encoding="utf-8")
+    log_activity("", f"Project register imported: {len(added)} added, {merged} matched existing projects")
+    return {"status": "ok", "rows": len(rows), "added": len(added), "merged": merged, "total": len(prof["projects"])}
+
+
+@router.post("/experience/check")
+def experience_check(body: dict = Body(...)):
+    """Paste any experience clause → which Nascent projects meet it."""
+    import experience
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(400, "Paste the experience clause")
+    r = experience.match(text, est_cost_cr=float(body.get("est_cost_cr") or 0))
+    r["need"] = {k: (sorted(v) if isinstance(v, set) else v) for k, v in r["need"].items()}
+    return r
