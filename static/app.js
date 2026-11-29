@@ -197,7 +197,17 @@ route();
 
 // ── Today ─────────────────────────────────────────────────────────────────────
 async function viewToday() {
-  const d = await api('/api/v2/today');
+  const [d, sl, mn] = await Promise.all([api('/api/v2/today'), api('/api/v2/shortlist').catch(() => ({items: [], total: 0, new: 0})),
+    api('/api/v2/money').catch(() => ({totals: {}, items: []}))]);
+  const tierChip = (t) => `<span class="chip ${t === 'Solo' ? 'v-BID' : 'v-CONDITIONAL'}">${t === 'Solo' ? 'SOLO' : 'JV / COND.'}</span>`;
+  const slHtml = `<div class="card flush" style="margin-bottom:16px"><div class="card-head" style="padding:14px 16px 0"><h2>Short list — ${sl.total} worth bidding${sl.new ? ` · <span style="color:var(--bid)">${sl.new} new</span>` : ''}</h2>
+      <div class="row"><a class="btn sm" href="/api/v2/shortlist.xlsx">⬇ Excel</a><a class="btn sm" href="#/tenders?verdict=BID,CONDITIONAL">Open all</a></div></div>
+    ${sl.items.length ? `<table><thead><tr><th>Tender</th><th>Authority</th><th>Value</th><th>Due</th><th>Screening</th></tr></thead><tbody>${sl.items.slice(0, 10).map((r) => `
+      <tr class="click" data-id="${h(r.id)}"><td><div class="tname">${r.new ? '<span class="chip v-BID">NEW</span> ' : ''}${h(r.name)}</div><div class="tsub">${h(r.tender_no)} · T247 ${h(r.id)}</div></td>
+      <td>${h(r.org)}<div class="tsub">${h(r.state)}</div></td><td class="nowrap">${cr(r.value_cr)}</td><td class="nowrap">${due(r.days_left)}</td>
+      <td>${tierChip(r.tier)}<div class="tsub" style="max-width:360px">${h(r.why.slice(0, 160))}</div></td></tr>`).join('')}</tbody></table>`
+      : '<div class="empty">No live tender passes screening yet — import a fresh tender list.</div>'}</div>`;
+  const mAlerts = (mn.items || []).filter((e) => e.alerts.length).slice(0, 6);
   const c = d.counts;
   const card = (title, items, empty, extra = '') => `<div class="card flush"><div class="card-head" style="padding:14px 16px 0"><h2>${title}</h2>${extra}</div>${items.length ? tenderRows(items, 'short') : `<div class="empty">${empty}</div>`}</div>`;
   PAGE().innerHTML = `
@@ -211,6 +221,9 @@ async function viewToday() {
       <div class="card stat" data-go="#/tenders?verdict=BID,CONDITIONAL&status=Identified"><span class="n">${c.to_decide}</span><span class="l">Awaiting decision</span></div>
       <div class="card stat" data-go="#/tracker"><span class="n">${c.in_work}</span><span class="l">In preparation</span></div>
     </div>
+    ${slHtml}
+    ${mAlerts.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Money alerts</h2><a class="btn sm" href="#/money">Open Money</a></div>
+      <ul class="list">${mAlerts.map((e) => `<li class="click" data-id="${h(e.tid)}"><span><b>${h(e.type)} ₹${Number(e.amount).toLocaleString('en-IN')}</b> — ${h(e.alerts.join('; '))}<div class="tsub">${h(e.tender.slice(0, 90))}</div></span><span class="chip gray">${h(e.status)}</span></li>`).join('')}</ul></div>` : ''}
     <div class="grid g2">
       ${card('Due soon', d.due_soon, 'No live tender closes in the next 7 days.')}
       ${card('Pre-bid windows', d.prebid_soon, 'No pre-bid date in the next 7 days.')}
@@ -247,7 +260,7 @@ async function viewTenders(params) {
   const active = ['verdict', 'status', 'state', 'domain', 'min_value', 'max_value', 'owner', 'analysed', 'due', 'q'].filter((k) => tstate[k] !== '' && tstate[k] !== TDEF[k]).length;
   PAGE().innerHTML = `
     <div class="page-head"><div><h1>Tenders</h1><div class="muted">${d.total} ${tstate.archived === 2 ? 'archived' : tstate.archived ? 'in total' : 'live'} · ${cr(d.value_cr)} total value · closed tenders are archived automatically</div></div>
-      <div class="row"><a class="btn" href="/skills/excel/register">⬇ Tender register (Excel)</a></div></div>
+      <div class="row"><button class="btn" id="rescreen" title="Run the screening rules again on live tenders (analysed and hand-set verdicts stay)">↻ Re-screen</button><a class="btn" href="/skills/excel/register">⬇ Tender register (Excel)</a></div></div>
     <div class="card" style="margin-bottom:12px;padding:12px">
       <div class="filters">
         ${seg('verdict', [['', 'All verdicts'], ['BID', 'BID'], ['CONDITIONAL', 'Conditional'], ['REVIEW', 'Review'], ['NO-BID', 'No-bid'], ['BID,CONDITIONAL', 'BID + Cond.']])}
@@ -281,6 +294,11 @@ async function viewTenders(params) {
       <div class="pager"><span class="muted small">Page ${d.page} of ${d.pages}</span>
         <button class="btn sm" id="prev" ${d.page <= 1 ? 'disabled' : ''}>‹ Prev</button><button class="btn sm" id="next" ${d.page >= d.pages ? 'disabled' : ''}>Next ›</button></div></div>`;
   $$('.seg').forEach((sg) => $$('button', sg).forEach((b) => b.addEventListener('click', () => viewTenders({[sg.dataset.key]: sg.dataset.key === 'archived' ? Number(b.dataset.v) : b.dataset.v}))));
+  $('#rescreen').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Screening…';
+    try { const r = await api('/api/v2/screen', {method: 'POST', json: {scope: tstate.archived ? 'all' : 'live'}}); toast(`Screened ${r.screened}: ${Object.entries(r.tiers).map(([k, v]) => `${k} ${v}`).join(' · ')}`); viewTenders({}); }
+    catch (x) { toast(x.message, true); e.target.disabled = false; }
+  });
   $$('[data-f]').forEach((el) => el.addEventListener('change', () => viewTenders({[el.dataset.f]: el.value})));
   $$('th[data-sort]').forEach((th) => th.addEventListener('click', () => {
     const k = th.dataset.sort; viewTenders({sort: k, dir: tstate.sort === k ? (tstate.dir === 'asc' ? 'desc' : 'asc') : (k === 'value' ? 'desc' : 'asc')});
@@ -363,7 +381,7 @@ async function viewCalendar(params = {}) {
 }
 
 // ── Tender workspace ──────────────────────────────────────────────────────────
-const WTABS = [['overview', 'Overview'], ['docs', 'Documents'], ['bnb', 'Bid/No-Bid'], ['prebid', 'Pre-bid'], ['forms', 'Forms & Proposal'], ['check', 'Final Check'], ['activity', 'Activity']];
+const WTABS = [['overview', 'Overview'], ['docs', 'Documents'], ['bnb', 'Bid/No-Bid'], ['prebid', 'Pre-bid'], ['forms', 'Forms & Proposal'], ['check', 'Final Check'], ['money', 'Money'], ['activity', 'Activity']];
 
 async function viewTender(tid, tab = 'overview') {
   const d = await api('/api/v2/tender/' + encodeURIComponent(tid));
@@ -377,7 +395,7 @@ async function viewTender(tid, tab = 'overview') {
     <nav class="tabs">${WTABS.map(([k, l]) => `<a href="#/t/${encodeURIComponent(tid)}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</nav>
     <div id="wbody"></div>`;
   const body = $('#wbody');
-  const fn = {overview: wsOverview, docs: wsDocs, bnb: wsBnb, prebid: wsPrebid, forms: wsForms, check: wsCheck, activity: wsActivity}[tab] || wsOverview;
+  const fn = {overview: wsOverview, docs: wsDocs, bnb: wsBnb, prebid: wsPrebid, forms: wsForms, check: wsCheck, money: wsMoney, activity: wsActivity}[tab] || wsOverview;
   fn(body, tid, s, t, d);
 }
 
@@ -406,6 +424,9 @@ function wsOverview(el, tid, s, t, d) {
         <div class="row" style="margin-top:10px;justify-content:space-between">
           <button class="btn" id="ov-arch">${s.archived && t.archived ? 'Un-archive' : 'Archive'}</button>
           <button class="btn primary" id="ov-save">Save</button></div>
+        ${t.screen ? `<h3 style="margin-top:16px">Screening ${t.screen.tier === 'Solo' ? '<span class="chip v-BID">SOLO</span>' : t.screen.tier === 'JV' ? '<span class="chip v-CONDITIONAL">JV / CONDITIONAL</span>' : t.screen.tier === 'Exclude' ? '<span class="chip v-NO-BID">EXCLUDE</span>' : '<span class="chip v-REVIEW">REVIEW</span>'}</h3>
+          <ul style="margin:4px 0 0 18px;padding:0">${(t.screen.reasons || []).map((x) => `<li>${h(x)}</li>`).join('')}</ul>
+          <div class="tsub">Value ${cr(t.screen.value_cr)} (${h(t.screen.value_basis)}) · rules only, no AI</div>` : ''}
         <h3 style="margin-top:16px">Why this verdict</h3>
         <div style="white-space:pre-line">${h(ov.reason || s.reason || 'Not analysed yet.')}</div>
         ${(ov.conditions || []).length ? `<h3 style="margin-top:12px">Conditions</h3><ul>${ov.conditions.map((x) => `<li>${h(x)}</li>`).join('')}</ul>` : ''}
@@ -525,6 +546,82 @@ function wsActivity(el, tid, s, t, d) {
   };
   $('#a-add').addEventListener('click', add);
   $('#a-note').addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+}
+
+// ── Money ────────────────────────────────────────────────────────────────────
+const MTYPES = ['EMD', 'Tender fee', 'Processing fee', 'Performance BG', 'Security deposit', 'Other'];
+const MSTAT = ['To pay', 'Paid', 'Exempted', 'Refund due', 'Refunded', 'Forfeited', 'Released', 'Adjusted'];
+const MFILL = {Paid: 'v-CONDITIONAL', 'Refund due': 'v-NO-BID', 'To pay': 'v-CONDITIONAL', Refunded: 'v-BID', Released: 'v-BID', Exempted: 'v-REVIEW', Forfeited: 'v-NO-BID', Adjusted: 'v-REVIEW'};
+const rs = (v) => '₹' + Number(v || 0).toLocaleString('en-IN');
+
+function moneyForm(tid, e, done) {
+  e = e || {type: 'EMD', status: 'Paid'};
+  const m = modal(`<h2>${e.id ? 'Edit' : 'Add'} payment</h2><div class="grid g2">
+    <label>Type<select id="mf-type">${MTYPES.map((x) => `<option ${e.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>Status<select id="mf-status">${MSTAT.map((x) => `<option ${e.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>Amount (₹)<input id="mf-amount" type="number" step="1" value="${h(e.amount || '')}"></label>
+    <label>Mode<select id="mf-mode">${['', 'Online', 'DD', 'BG', 'NEFT/RTGS', 'FDR', 'Surety bond', 'Exempted'].map((x) => `<option ${e.mode === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>DD / BG / UTR no.<input id="mf-ref" value="${h(e.ref_no || '')}"></label>
+    <label>Bank<input id="mf-bank" value="${h(e.bank || '')}"></label>
+    <label>Paid on<input id="mf-paid" value="${h(e.paid_on || '')}" placeholder="dd-mm-yyyy"></label>
+    <label>Valid till (BG / EMD validity)<input id="mf-valid" value="${h(e.valid_till || '')}" placeholder="dd-mm-yyyy"></label>
+    <label>Refunded / released on<input id="mf-refund" value="${h(e.refund_on || '')}" placeholder="dd-mm-yyyy"></label>
+    <label>Notes<input id="mf-notes" value="${h(e.notes || '')}"></label></div>
+    <div class="row" style="justify-content:space-between;margin-top:14px">${e.id ? '<button class="btn" id="mf-del">Delete</button>' : '<span></span>'}<span class="row"><button class="btn" data-close>Cancel</button><button class="btn primary" id="mf-save">Save</button></span></div>`);
+  $('#mf-save', m.el).addEventListener('click', async () => {
+    const body = {id: e.id, type: $('#mf-type', m.el).value, status: $('#mf-status', m.el).value, amount: $('#mf-amount', m.el).value, mode: $('#mf-mode', m.el).value,
+      ref_no: $('#mf-ref', m.el).value.trim(), bank: $('#mf-bank', m.el).value.trim(), paid_on: $('#mf-paid', m.el).value.trim(), valid_till: $('#mf-valid', m.el).value.trim(),
+      refund_on: $('#mf-refund', m.el).value.trim(), notes: $('#mf-notes', m.el).value.trim()};
+    try { await api(`/api/v2/tender/${encodeURIComponent(tid)}/money`, {method: 'POST', json: body}); toast('Saved'); m.close(); done(); } catch (x) { toast(x.message, true); }
+  });
+  $('#mf-del', m.el) && $('#mf-del', m.el).addEventListener('click', async () => {
+    if (!confirm('Delete this payment entry?')) return;
+    await api(`/api/v2/tender/${encodeURIComponent(tid)}/money/${e.id}`, {method: 'DELETE'}); m.close(); done();
+  });
+}
+
+function moneyTable(items, withTender) {
+  if (!items.length) return '<div class="empty">No payments recorded.</div>';
+  return `<table><thead><tr>${withTender ? '<th>Tender</th>' : ''}<th>Type</th><th class="right">Amount</th><th>Mode / ref.</th><th>Paid on</th><th>Valid till</th><th>Status</th><th>Alert</th></tr></thead><tbody>${items.map((e, i) => `
+    <tr class="click" data-mi="${i}">${withTender ? `<td><div class="tname">${h(e.tender.slice(0, 90))}</div><div class="tsub">${h(e.tender_no)} · T247 ${h(e.tid)} · ${h(e.stage)}</div></td>` : ''}
+    <td><b>${h(e.type)}</b>${e.notes ? `<div class="tsub">${h(e.notes)}</div>` : ''}</td><td class="right nowrap"><b>${rs(e.amount)}</b></td>
+    <td>${h(e.mode || '')}<div class="tsub">${h(e.ref_no || '')}${e.bank ? ' · ' + h(e.bank) : ''}</div></td><td class="nowrap">${h(e.paid_on || '')}</td><td class="nowrap">${h(e.valid_till || '')}</td>
+    <td><span class="chip ${MFILL[e.status] || 'gray'}">${h(e.status)}</span>${e.refund_on ? `<div class="tsub">${h(e.refund_on)}</div>` : ''}</td>
+    <td style="color:var(--nobid);font-weight:600">${h((e.alerts || []).join('; '))}</td></tr>`).join('')}</tbody></table>`;
+}
+
+function wsMoney(el, tid, s, t) {
+  const items = (t.money || []).map((e) => ({...e, alerts: []}));
+  el.innerHTML = `<div class="card flush"><div class="card-head" style="padding:14px 16px 0"><h2>EMD, fees and guarantees</h2><button class="btn primary sm" id="m-add">＋ Add payment</button></div>
+    <p class="muted small" style="padding:0 16px">From the tender: EMD ${rs(t.emd)} · tender fee ${rs(t.doc_fee || t.tender_fee)}${t.msme_exemption && t.msme_exemption !== '-' ? ' · MSE exemption: ' + h(t.msme_exemption) : ''}. Entries are created automatically when the stage moves to Submitted, Won or Lost.</p>
+    ${moneyTable(items, false)}</div>`;
+  const reload = () => viewTender(tid, 'money');
+  $('#m-add').addEventListener('click', () => moneyForm(tid, {type: 'EMD', status: 'Paid', amount: t.emd || ''}, reload));
+  $$('tr[data-mi]', el).forEach((tr) => tr.addEventListener('click', () => moneyForm(tid, items[Number(tr.dataset.mi)], reload)));
+}
+
+async function viewMoney(params = {}) {
+  const d = await api('/api/v2/money?' + new URLSearchParams({status: params.status || '', type: params.type || ''}));
+  const T = d.totals;
+  PAGE().innerHTML = `
+    <div class="page-head"><div><h1>Money</h1><div class="muted">EMD, tender fees, bank guarantees and security deposits across all tenders</div></div>
+      <a class="btn" href="/api/v2/money.xlsx">⬇ Tracker (Excel)</a></div>
+    <div class="grid g4" style="margin-bottom:14px">
+      <div class="card stat" data-st="Paid"><span class="n">${rs(T.blocked)}</span><span class="l">Blocked with clients</span></div>
+      <div class="card stat" data-st="Refund due"><span class="n" style="color:var(--nobid)">${rs(T.refund_due)}</span><span class="l">Refund due</span></div>
+      <div class="card stat" data-st="To pay"><span class="n">${rs(T.to_pay)}</span><span class="l">To pay</span></div>
+      <div class="card stat" data-st=""><span class="n">${rs(T.fees_fy)}</span><span class="l">Fees paid this FY · ${T.alerts} alerts</span></div>
+    </div>
+    <div class="filters" style="margin-bottom:10px">
+      <select id="mo-st"><option value="">Any status</option>${d.statuses.map((x) => `<option ${params.status === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <select id="mo-ty"><option value="">Any type</option>${d.types.map((x) => `<option ${params.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+    <div class="card flush">${moneyTable(d.items, true)}</div>
+    ${!d.items.length ? '<div class="alert info" style="margin-top:12px">Nothing recorded yet. Payments are added on each tender\'s Money tab, and automatically when a tender moves to Submitted, Won or Lost.</div>' : ''}`;
+  const q = (k, v) => go('#/money?' + new URLSearchParams({...params, [k]: v}));
+  $$('[data-st]').forEach((c) => c.addEventListener('click', () => go('#/money' + (c.dataset.st ? '?status=' + encodeURIComponent(c.dataset.st) : ''))));
+  $('#mo-st').addEventListener('change', (e) => q('status', e.target.value));
+  $('#mo-ty').addEventListener('change', (e) => q('type', e.target.value));
+  $$('tr[data-mi]').forEach((tr) => tr.addEventListener('click', () => { const e = d.items[Number(tr.dataset.mi)]; moneyForm(e.tid, e, () => viewMoney(params)); }));
 }
 
 // ── Tracker ───────────────────────────────────────────────────────────────────
@@ -813,6 +910,7 @@ async function route() {
     const views = {today: viewToday, tracker: viewTracker, results: viewResults, company: viewCompany, settings: viewSettings};
     if (name === 'dashboard') return await viewDashboard(params);
     if (name === 'calendar') return await viewCalendar(params);
+    if (name === 'money') return await viewMoney(params);
     if (name === 'tenders') {
       const p = {q: params.q || tstate.q};
       ['verdict', 'status', 'due', 'state'].forEach((k) => { if (params[k] !== undefined) p[k] = params[k]; });
@@ -826,7 +924,7 @@ async function route() {
   }
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { $('#modal-root').innerHTML = ''; route(); });
 $('#qform').addEventListener('submit', (e) => { e.preventDefault(); tstate.q = $('#q').value.trim(); if (location.hash.startsWith('#/tenders')) viewTenders({q: tstate.q}); else go('#/tenders'); });
 $('#btn-analyse').addEventListener('click', () => openAnalyse(''));
 $('#btn-import').addEventListener('click', openImport);

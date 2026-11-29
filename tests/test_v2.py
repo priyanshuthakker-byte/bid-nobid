@@ -153,3 +153,68 @@ class ExperienceAlternativesTests(unittest.TestCase):
         self.assertEqual(experience.match("one project of GIS or ERP of Rs 5 crore", projects=P)["status"], "Met")
         self.assertEqual(experience.match("one project of ERP / GIS of Rs 5 crore", projects=P)["status"], "Met")
         self.assertNotEqual(experience.match("one mobile GIS project of Rs 5 crore for Govt / ULB", projects=P)["status"], "Met")
+
+
+class ScreeningTests(unittest.TestCase):
+    def tier(self, title, cost_cr=2.0, **kw):
+        import screening
+        return screening.screen({"brief": title, "estimated_cost_cr": cost_cr, **kw})["tier"]
+
+    def test_rules(self):
+        self.assertEqual(self.tier("Construction of road from ring road to village as per master plan"), "Exclude")
+        self.assertEqual(self.tier("Annual maintenance contract for GIS portal"), "Exclude")
+        self.assertEqual(self.tier("Supply of GIS software licences"), "Exclude")
+        self.assertEqual(self.tier("Development of web GIS portal for municipal corporation", cost_cr=0.1), "Exclude")
+        self.assertEqual(self.tier("Drone survey and GIS mapping of village abadi", cost_cr=2), "JV")
+        self.assertEqual(self.tier("Design, development and implementation of web GIS portal for municipal corporation", cost_cr=2), "Solo")
+        self.assertEqual(self.tier("Procurement of 132kV mobile GIS substation"), "Exclude")
+
+    def test_value_from_emd(self):
+        import screening
+        v, basis = screening.tender_value_cr({"emd": 200000.0})
+        self.assertEqual((v, basis), (1.0, "from EMD ÷ 2 %"))
+
+
+class MoneyFlowTests(unittest.TestCase):
+    def test_stage_entries_and_totals(self):
+        os.environ.pop("TEAM_PASSWORD", None)
+        from fastapi.testclient import TestClient
+        import main
+        c = TestClient(main.app)
+        db = main.load_db()
+        tid = "TEST-MONEY"
+        db["tenders"][tid] = {"t247_id": tid, "brief": "GIS portal", "deadline": "31-12-2099", "emd": 100000.0, "doc_fee": "5900",
+                              "msme_exemption": "-", "status": "Identified"}
+        main.save_db(db)
+        try:
+            c.post(f"/api/v2/tender/{tid}", json={"status": "Submitted"})
+            t = main.load_db()["tenders"][tid]
+            self.assertEqual(sorted(e["type"] for e in t["money"]), ["EMD", "Tender fee"])
+            self.assertGreaterEqual(c.get("/api/v2/money").json()["totals"]["blocked"], 100000)
+            c.post(f"/api/v2/tender/{tid}", json={"status": "Lost"})
+            emd = next(e for e in main.load_db()["tenders"][tid]["money"] if e["type"] == "EMD")
+            self.assertEqual(emd["status"], "Refund due")
+            r = c.post(f"/api/v2/tender/{tid}/money", json={"id": emd["id"], "status": "Refunded", "refund_on": "10-12-2026"})
+            self.assertEqual(r.json()["entry"]["status"], "Refunded")
+            self.assertEqual(c.get("/api/v2/money.xlsx").status_code, 200)
+        finally:
+            db = main.load_db()
+            db["tenders"].pop(tid, None)
+            main.save_db(db)
+
+
+class ScreeningReviewFixTests(unittest.TestCase):
+    def test_locks_unknown_value_and_combined_scope(self):
+        import screening
+        t = {"brief": "Development of web GIS portal", "estimated_cost_cr": 2, "manual_verdict": "NO-BID", "verdict": "NO-BID"}
+        screening.apply(t)
+        self.assertEqual(t["verdict"], "NO-BID")
+        self.assertEqual(screening.screen({"brief": "Development of web GIS portal"})["tier"], "Review")
+        P = [{"name": "GIS city", "client": "Ahmedabad Municipal Corporation", "value_cr": 10, "status": "Completed", "tags": ["GIS"]}]
+        import experience
+        orig = experience.company.projects
+        experience.company.projects = lambda: P
+        try:
+            self.assertEqual(screening.screen({"brief": "GIS based mobile app for asset survey", "estimated_cost_cr": 2})["tier"], "JV")
+        finally:
+            experience.company.projects = orig

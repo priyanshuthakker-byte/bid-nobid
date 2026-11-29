@@ -32,13 +32,13 @@ DOMAINS = {
     "property_tax": ["property tax", "property assessment", "property survey"],
     "erp": ["erp", "enterprise resource", "dms", "document management", "workflow", "e-office", "eoffice"],
     "portal": ["portal", "website", "web site", "web application", "web app", "web-based", "web based", "cms"],
-    "mobile": ["mobile app", "mobile application", "android", "ios", "mobile"],
+    "mobile": ["mobile app", "mobile application", "mobile-based application", "android", "ios", "mobile gis"],
     "egov": ["e-governance", "egovernance", "egov", "e-gov", "software development", "application development",
              "software solution", "it solution", "it project", "system integrat", "ict"],
     "smart_city": ["smart city", "iccc", "command and control"],
     "tourism": ["tourism", "heritage", "pilgrim", "yatradham"],
     "social_media": ["social media", "digital marketing", "digital & social", "media buying", "paid promotion", "campaign"],
-    "datacenter": ["data center", "data centre", "hosting", "disaster recovery", " dr ", "cloud", "server"],
+    "datacenter": ["data center", "data centre", "hosting", "disaster recovery", "cloud", "server"],
     "master_plan": ["master plan", "development plan", "town planning", "gis based development plan"],
 }
 
@@ -55,6 +55,23 @@ def _num(v) -> float:
         return 0.0
 
 
+_STEMS = ("integrat", "customi", "warehous", "electrificat", "upgrad")
+_RX: Dict[str, "re.Pattern"] = {}
+
+
+def _kw(k: str):
+    """Whole-word pattern for a keyword ('ict' must not match 'district', 'server' not 'observer')."""
+    if k not in _RX:
+        w = k.strip()
+        tail = "" if w.endswith(_STEMS) else r"(?![a-z0-9])"
+        _RX[k] = re.compile(r"(?<![a-z0-9])" + re.escape(w) + tail)
+    return _RX[k]
+
+
+def _has(text: str, kws) -> bool:
+    return any(_kw(k).search(text) for k in kws)
+
+
 def project_text(p: Dict) -> str:
     return " ".join(str(x) for x in [p.get("name", ""), p.get("client", ""), p.get("domain", ""), " ".join(p.get("tags", []) or []),
                                      p.get("scope", ""), " ".join(p.get("components", []) or []) if isinstance(p.get("components"), list) else p.get("components", "")]).lower()
@@ -62,12 +79,12 @@ def project_text(p: Dict) -> str:
 
 def project_domains(p: Dict) -> set:
     t = " " + project_text(p) + " "
-    return {d for d, kws in DOMAINS.items() if any(k in t for k in kws)}
+    return {d for d, kws in DOMAINS.items() if _has(t, kws)}
 
 
 def criterion_domains(text: str) -> set:
     t = " " + text.lower() + " "
-    found = {d for d, kws in DOMAINS.items() if any(k in t for k in kws)}
+    found = {d for d, kws in DOMAINS.items() if _has(t, kws)}
     if not found and any(k in t for k in ("similar work", "similar project", "similar nature", "it/ites", "software")):
         found = {"egov"}
     return found
@@ -116,7 +133,7 @@ def alternatives(text: str) -> bool:
     """True when the clause lists kinds of work as choices ("GIS or ERP", "web portal / mobile app"),
     not as one combined requirement ("mobile GIS")."""
     t = " " + text.lower().replace("\n", " ") + " "
-    hits = sorted((m.start(), m.end(), d) for d, kws in DOMAINS.items() for k in kws for m in re.finditer(re.escape(k), t))
+    hits = sorted((m.start(), m.end(), d) for d, kws in DOMAINS.items() for k in kws for m in _kw(k).finditer(t))
     for (s1, e1, d1), (s2, e2, d2) in zip(hits, hits[1:]):
         gap = t[e1:s2]
         if d1 != d2 and 0 <= len(gap) <= 30 and re.search(r"\bor\b|/|\beither\b|and/or", gap):

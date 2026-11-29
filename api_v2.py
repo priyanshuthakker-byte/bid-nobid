@@ -264,6 +264,8 @@ def tenders_bulk(body: dict = Body(...)):
             if "status" in change:
                 t["stage"] = change["status"]
                 t["status_updated_at"] = datetime.now().isoformat()
+                import money
+                money.on_stage_change(t, change["status"], current_user.get())
             if "verdict" in change:
                 t["verdict_manual"] = True
             n += 1
@@ -375,6 +377,8 @@ def update_tender(tid: str, body: dict = Body(...)):
         if "status" in body:
             t["stage"] = body["status"]
             t["status_updated_at"] = datetime.now().isoformat()
+            import money
+            changes += money.on_stage_change(t, body["status"], current_user.get())
             if body["status"] in ("Won", "Lost"):
                 t["outcome"] = body["status"]
                 t.setdefault("outcome_date", datetime.now().isoformat())
@@ -668,3 +672,203 @@ def experience_check(body: dict = Body(...)):
     r = experience.match(text, est_cost_cr=float(body.get("est_cost_cr") or 0))
     r["need"] = {k: (sorted(v) if isinstance(v, set) else v) for k, v in r["need"].items()}
     return r
+
+
+
+# ── Screening: re-run rules, morning short list ──────────────────────────────
+@router.post("/screen")
+def rescreen(body: dict = Body(default={})):
+    """Run Nascent's screening rules again (after the register or rules change). Analysed / hand-set verdicts stay."""
+    import screening
+    scope = (body or {}).get("scope", "live")
+    m = M()
+    with m.db_lock:
+        db = m.load_db()
+        n = changed = 0
+        tally = {}
+        for k, t in db["tenders"].items():
+            if scope == "live" and is_archived(t):
+                continue
+            n += 1
+            if screening.apply(t, force=bool((body or {}).get("force"))):
+                changed += 1
+            tier = t["screen"]["tier"]
+            tally[tier] = tally.get(tier, 0) + 1
+        m.save_db(db)
+    log_activity("", f"Screening re-run on {n} tenders ({changed} verdicts updated)")
+    return {"status": "ok", "screened": n, "updated": changed, "tiers": tally}
+
+
+def shortlist_rows(days: int = 3):
+    from datetime import timedelta
+    since = (datetime.now() - timedelta(days=days)).isoformat()
+    out = []
+    for k, t in _all().items():
+        sc = t.get("screen") or {}
+        if sc.get("tier") not in ("Solo", "JV") or is_archived(t):
+            continue
+        if (t.get("status") or "Identified") not in ("Identified", "Analysed", "Pre-bid Sent", "Documents Ready"):
+            continue          # already submitted, decided or dropped — not "worth bidding" any more
+        r = summary(k, t)
+        r["tier"] = sc.get("tier")
+        r["why"] = " ".join(sc.get("reasons", []))[:400]
+        r["new"] = str(t.get("imported_at", "")) >= since
+        out.append(r)
+    out.sort(key=lambda r: (not r["new"], r["tier"] != "Solo", r["days_left"] if r["days_left"] is not None else 9999))
+    return out
+
+
+@router.get("/shortlist")
+def shortlist(days: int = 3):
+    rows = shortlist_rows(days)
+    return {"total": len(rows), "new": sum(1 for r in rows if r["new"]),
+            "solo": sum(1 for r in rows if r["tier"] == "Solo"), "jv": sum(1 for r in rows if r["tier"] == "JV"),
+            "items": rows[:200]}
+
+
+@router.get("/shortlist.xlsx")
+def shortlist_xlsx(days: int = 3):
+    from fastapi.responses import Response
+    from skills.excel import tender_register
+    db = _all()
+    ts = []
+    for r in shortlist_rows(days):
+        t = dict(db[r["id"]])
+        t["status"] = ("NEW · " if r["new"] else "") + r["tier"]
+        t["reason"] = r["why"]
+        ts.append(t)
+    data = tender_register(ts, title="Short List — Solo / JV (screened)")
+    fn = f"Short_List_{datetime.now().strftime('%d%b%y')}.xlsx"
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+
+# ── Money: EMD / fees / BG tracker ──────────────────────────────────────────
+def _money_rows(status: str = "", typ: str = ""):
+    import money
+    rows = []
+    for k, t in _all().items():
+        for e in t.get("money", []) or []:
+            if status and e.get("status") != status:
+                continue
+            if typ and e.get("type") != typ:
+                continue
+            s = summary(k, t)
+            rows.append({**e, "tid": k, "tender": s["name"][:140], "tender_no": s["tender_no"], "org": s["org"],
+                         "stage": s["status"], "alerts": money.alerts_for(e, t)})
+    return rows
+
+
+@router.get("/money")
+def money_list(status: str = "", type: str = ""):
+    import money
+    rows = _money_rows(status, type)
+    allrows = rows if not (status or type) else _money_rows()
+    fy0 = date(date.today().year if date.today().month >= 4 else date.today().year - 1, 4, 1)
+
+    def in_fy(e):
+        d = money.parse_date(e.get("paid_on"))
+        if d is None:          # undated: fall back to when the entry was made
+            try:
+                d = datetime.fromisoformat(str(e.get("updated_at", ""))[:19]).date()
+            except Exception:
+                return False
+        return d >= fy0
+    totals = {
+        "blocked": sum(e["amount"] for e in allrows if e.get("status") == "Paid" and e.get("type") in money.REFUNDABLE),
+        "refund_due": sum(e["amount"] for e in allrows if e.get("status") == "Refund due"),
+        "to_pay": sum(e["amount"] for e in allrows if e.get("status") == "To pay"),
+        "fees_fy": sum(e["amount"] for e in allrows if e.get("type") in ("Tender fee", "Processing fee")
+                       and e.get("status") == "Paid" and in_fy(e)),
+        "alerts": sum(1 for e in allrows if e["alerts"]),
+    }
+    rows.sort(key=lambda e: (not e["alerts"], e.get("status") not in ("Refund due", "To pay"), e.get("paid_on") or ""))
+    return {"totals": totals, "items": rows, "types": money.TYPES, "statuses": money.STATUSES}
+
+
+@router.post("/tender/{tid}/money")
+def money_save(tid: str, body: dict = Body(...)):
+    import money
+    m = M()
+    allowed = {"type", "amount", "mode", "ref_no", "bank", "paid_on", "valid_till", "status", "refund_on", "notes"}
+    data = {k: v for k, v in body.items() if k in allowed}
+    if data.get("type") and data["type"] not in money.TYPES:
+        raise HTTPException(400, "Unknown type")
+    if data.get("status") and data["status"] not in money.STATUSES:
+        raise HTTPException(400, "Unknown status")
+    with m.db_lock:
+        db = m.load_db()
+        t = db["tenders"].get(str(tid))
+        if not t:
+            raise HTTPException(404, "Tender not found")
+        lst = t.setdefault("money", [])
+        e = next((x for x in lst if x.get("id") == body.get("id")), None) if body.get("id") else None
+        if e:
+            e.update(data)
+            e["amount"] = money.amount(e.get("amount"))
+            e["updated_at"] = datetime.now().isoformat(timespec="seconds")
+            e["updated_by"] = current_user.get()
+        else:
+            e = money.new_entry(**data, updated_by=current_user.get())
+            lst.append(e)
+        m.save_db(db)
+    log_activity(tid, f"{e['type']} Rs {e['amount']:,.0f} — {e['status']}" + (f" ({e['ref_no']})" if e.get("ref_no") else ""))
+    return {"status": "ok", "entry": e}
+
+
+@router.delete("/tender/{tid}/money/{eid}")
+def money_delete(tid: str, eid: str):
+    m = M()
+    with m.db_lock:
+        db = m.load_db()
+        t = db["tenders"].get(str(tid))
+        if not t:
+            raise HTTPException(404, "Tender not found")
+        before = len(t.get("money", []))
+        t["money"] = [x for x in t.get("money", []) if x.get("id") != eid]
+        m.save_db(db)
+    if before != len(t["money"]):
+        log_activity(tid, "Money entry deleted")
+    return {"status": "ok"}
+
+
+@router.get("/money.xlsx")
+def money_xlsx():
+    import io
+    from fastapi.responses import Response
+    from openpyxl import Workbook
+    import company
+    from skills.xlstyle import banner, finish, fit_rows, header, put
+    d = money_list()
+    cols = ["Sr.", "T247 ID", "Tender No.", "Tender", "Authority", "Type", "Amount (Rs)", "Mode", "Ref. No.", "Bank",
+            "Paid on", "Valid till", "Status", "Refund on", "Alert", "Notes"]
+    widths = [5, 12, 20, 42, 28, 14, 14, 10, 18, 16, 12, 12, 13, 12, 30, 30]
+    wb = Workbook(); ws = wb.active; ws.title = "EMD-Fees-BG"
+    banner(ws, 1, f"{company.name()} — EMD / Tender Fee / BG Tracker", len(cols), "title")
+    tt = d["totals"]
+    banner(ws, 2, f"Blocked Rs {tt['blocked']:,.0f}  ·  Refund due Rs {tt['refund_due']:,.0f}  ·  To pay Rs {tt['to_pay']:,.0f}  ·  "
+                  f"Fees this FY Rs {tt['fees_fy']:,.0f}  ·  {date.today().strftime('%d %B %Y')}", len(cols), "sub")
+    header(ws, 3, cols, widths)
+    fills = {"Paid": "amber", "Refund due": "red", "To pay": "gold", "Refunded": "green", "Released": "green",
+             "Exempted": "grey", "Forfeited": "red", "Adjusted": "blue"}
+    r = 4
+    for i, e in enumerate(d["items"], 1):
+        vals = [i, e["tid"], e["tender_no"], e["tender"], e["org"], e["type"], e["amount"], e.get("mode", ""), e.get("ref_no", ""),
+                e.get("bank", ""), e.get("paid_on", ""), e.get("valid_till", ""), e.get("status", ""), e.get("refund_on", ""),
+                "\n".join(e["alerts"]), e.get("notes", "")]
+        for c, v in enumerate(vals, 1):
+            if c == 7:
+                put(ws, r, c, v, bold=True, h="right", fmt="#,##,##0")
+            elif c == 13:
+                put(ws, r, c, v, bold=True, h="center", fill=fills.get(v))
+            elif c == 15 and v:
+                put(ws, r, c, v, bold=True, color="9C0006")
+            else:
+                put(ws, r, c, v)
+        r += 1
+    fit_rows(ws, 4, r - 1, widths)
+    finish(ws, 3, len(cols), landscape=True, filt=True, freeze_col=5)
+    buf = io.BytesIO(); wb.save(buf)
+    return Response(content=buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="EMD_Fee_BG_Tracker_{date.today().strftime("%d%b%y")}.xlsx"'})
