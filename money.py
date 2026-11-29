@@ -58,13 +58,15 @@ def on_stage_change(t: Dict, stage: str, user: str = "") -> List[str]:
                 m.append(new_entry(type="EMD", amount=emd, status="Exempted", notes="MSE exemption (check NIT)", updated_by=user))
                 done.append("EMD marked exempted (MSE)")
             elif emd:
-                m.append(new_entry(type="EMD", amount=emd, status="Paid", notes="Created on submission — add mode / ref no.",
+                m.append(new_entry(type="EMD", amount=emd, status="Paid", paid_on=date.today().strftime("%d-%m-%Y"),
+                                   notes="Created on submission — check date, add mode / ref no.",
                                    updated_by=user))
                 done.append(f"EMD Rs {emd:,.0f} recorded as paid")
         if not has("Tender fee"):
             fee = amount(t.get("doc_fee") or t.get("tender_fee"))
             if fee:
-                m.append(new_entry(type="Tender fee", amount=fee, status="Paid", updated_by=user))
+                m.append(new_entry(type="Tender fee", amount=fee, status="Paid", paid_on=date.today().strftime("%d-%m-%Y"),
+                                   notes="Created on submission — check date", updated_by=user))
                 done.append(f"Tender fee Rs {fee:,.0f} recorded")
     if stage in ("Lost", "Not Interested", "No-Bid"):
         for e in m:

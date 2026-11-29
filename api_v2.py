@@ -707,6 +707,8 @@ def shortlist_rows(days: int = 3):
         sc = t.get("screen") or {}
         if sc.get("tier") not in ("Solo", "JV") or is_archived(t):
             continue
+        if (t.get("status") or "Identified") not in ("Identified", "Analysed", "Pre-bid Sent", "Documents Ready"):
+            continue          # already submitted, decided or dropped — not "worth bidding" any more
         r = summary(k, t)
         r["tier"] = sc.get("tier")
         r["why"] = " ".join(sc.get("reasons", []))[:400]
@@ -767,7 +769,12 @@ def money_list(status: str = "", type: str = ""):
 
     def in_fy(e):
         d = money.parse_date(e.get("paid_on"))
-        return d is None or d >= fy0
+        if d is None:          # undated: fall back to when the entry was made
+            try:
+                d = datetime.fromisoformat(str(e.get("updated_at", ""))[:19]).date()
+            except Exception:
+                return False
+        return d >= fy0
     totals = {
         "blocked": sum(e["amount"] for e in allrows if e.get("status") == "Paid" and e.get("type") in money.REFUNDABLE),
         "refund_due": sum(e["amount"] for e in allrows if e.get("status") == "Refund due"),

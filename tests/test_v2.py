@@ -201,3 +201,20 @@ class MoneyFlowTests(unittest.TestCase):
             db = main.load_db()
             db["tenders"].pop(tid, None)
             main.save_db(db)
+
+
+class ScreeningReviewFixTests(unittest.TestCase):
+    def test_locks_unknown_value_and_combined_scope(self):
+        import screening
+        t = {"brief": "Development of web GIS portal", "estimated_cost_cr": 2, "manual_verdict": "NO-BID", "verdict": "NO-BID"}
+        screening.apply(t)
+        self.assertEqual(t["verdict"], "NO-BID")
+        self.assertEqual(screening.screen({"brief": "Development of web GIS portal"})["tier"], "Review")
+        P = [{"name": "GIS city", "client": "Ahmedabad Municipal Corporation", "value_cr": 10, "status": "Completed", "tags": ["GIS"]}]
+        import experience
+        orig = experience.company.projects
+        experience.company.projects = lambda: P
+        try:
+            self.assertEqual(screening.screen({"brief": "GIS based mobile app for asset survey", "estimated_cost_cr": 2})["tier"], "JV")
+        finally:
+            experience.company.projects = orig

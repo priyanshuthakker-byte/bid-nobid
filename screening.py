@@ -86,8 +86,6 @@ def _do_not_bid_words() -> List[str]:
 
 def screen(t: Dict) -> Dict:
     title = " ".join(str(t.get(k, "") or "") for k in ("brief", "tender_name")).lower()
-    detail = " ".join(str(t.get(k, "") or "") for k in ("eligibility", "checklist")).lower()
-    text = " " + title + " " + detail + " "
     reasons: List[str] = []
     doms = experience.criterion_domains(title)     # the title decides; generic eligibility text is not used here
     ours = doms & NASCENT_DOMAINS
@@ -126,7 +124,8 @@ def screen(t: Dict) -> Dict:
         reasons.append(f"Value Rs {value * 100:.1f} L ({basis}) is below the Rs 25 L minimum.")
         return out("Exclude")
     if not value:
-        reasons.append("Value not given and no EMD to estimate it — check the NIT.")
+        reasons.append("Value not given and no EMD to estimate it — experience and turnover cannot be checked; open the NIT.")
+        return out("Review")
 
     tier = "Solo"
 
@@ -139,7 +138,9 @@ def screen(t: Dict) -> Dict:
     # 6. experience against a usual PQ: one similar project of about 40 % of the tender value
     exp_status, exp_text = "", ""
     if value:
-        words = " or ".join(DOMAIN_WORD[d] for d in sorted(ours) if d in DOMAIN_WORD)
+        # a title listing choices ("GIS or ERP") accepts either; a combined scope ("GIS-based mobile app") needs all
+        joiner = " or " if experience.alternatives(title) else " and "
+        words = joiner.join(DOMAIN_WORD[d] for d in sorted(ours) if d in DOMAIN_WORD)
         clause = f"completed one project of {words} of Rs {round(value * 0.4, 2)} crore"
         r = experience.match(clause)
         exp_status, exp_text = r["status"], r["remark"]
@@ -173,7 +174,8 @@ def apply(t: Dict, force: bool = False) -> bool:
     """Screen a tender and set its verdict — unless someone analysed it or set the verdict by hand."""
     r = screen(t)
     t["screen"] = r
-    if not force and (t.get("bid_no_bid_done") in (True, "True", "true") or t.get("verdict_manual") or t.get("analysed_at")):
+    if not force and (t.get("bid_no_bid_done") in (True, "True", "true") or t.get("verdict_manual")
+                      or t.get("manual_verdict") or t.get("analysed_at")):   # manual_verdict = older "set verdict" lock
         return False
     t["verdict"] = r["verdict"]
     t["verdict_color"] = r["color"]
