@@ -130,3 +130,17 @@ class ExperienceTests(unittest.TestCase):
         self.assertLessEqual(len(out), 40000)
         self.assertIn("Pre-Qualification Criteria", out)
         self.assertIn("Technical Evaluation", out)
+
+
+class ExperienceStrictTests(unittest.TestCase):
+    P = [{"name": "GIS city", "client": "Ahmedabad Municipal Corporation", "value_cr": 10, "status": "Completed", "tags": ["GIS"]},
+         {"name": "Mobile GIS app", "client": "KVIC", "value_cr": 5, "status": "Completed", "fy": "FY 2023-24", "tags": ["GIS", "Mobile App"]}]
+
+    def test_all_named_kinds_required(self):
+        import experience
+        self.assertNotEqual(experience.match("one mobile GIS project of Rs 8 crore", projects=self.P)["status"], "Met")
+        self.assertEqual(experience.match("one mobile GIS project of Rs 2 crore", projects=self.P)["status"], "Met")
+
+    def test_undated_project_not_met_for_recency(self):
+        import experience
+        self.assertNotEqual(experience.match("one GIS project of Rs 8 crore in the last 5 years", projects=self.P)["status"], "Met")
