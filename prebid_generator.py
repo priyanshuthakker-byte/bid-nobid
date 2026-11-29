@@ -1,5 +1,7 @@
 """
-prebid_generator.py — Pre-bid Query Generator v2
+prebid_generator.py — quick heuristic pre-bid query LIST (no AI).
+The FINAL letter is built by skills/prebid.py (pre-bid-queries house rules).
+Pre-bid Query Generator v2
 Generates pre-bid queries + ready-to-send DOCX letter.
 
 Rules:
@@ -100,9 +102,8 @@ def generate_prebid_queries(tender_data: Dict) -> List[Dict]:
                 continue
             # Ensure no Nascent name in query text
             query_text = str(q.get("query", "") or "")
-            query_text = query_text.replace("Nascent", "the bidder")
             query_text = query_text.replace("Nascent Info Technologies", "the bidder")
-            query_text = query_text.replace("NIT", "the bidder")
+            query_text = query_text.replace("Nascent", "the bidder")
 
             # Find applicable guideline if not already set
             guideline = str(q.get("guideline_cited","") or "")
@@ -112,6 +113,7 @@ def generate_prebid_queries(tender_data: Dict) -> List[Dict]:
                     str(q.get("rfp_text","") or "")
                 )
 
+            guideline = ""   # house rule (pre-bid-queries v2.11): no guideline-citation lines
             queries.append({
                 "query_no":           q.get("query_no", f"Q{len(queries)+1}"),
                 "priority":           q.get("priority", "MEDIUM"),
@@ -246,6 +248,7 @@ def generate_prebid_queries(tender_data: Dict) -> List[Dict]:
             else:
                 continue  # Skip if we can't form a meaningful query
 
+        guideline = ""   # house rule: no guideline-citation lines
         if query_text:
             queries.append({
                 "query_no":           f"Q{q_num}",
@@ -275,7 +278,7 @@ def generate_prebid_queries(tender_data: Dict) -> List[Dict]:
             "page_no":            emd.get("page_no","—") if isinstance(emd, dict) else "—",
             "rfp_text":           f"EMD: {emd_val}",
             "query":              "Whether MSME-registered bidders are exempt from payment of Earnest Money Deposit (EMD) under the Public Procurement Policy for MSMEs Order 2012 (as amended in 2018) and DoE OM F.No.6/18/2019-PPD dated 16.11.2020? If yes, please confirm the documents required to claim exemption.",
-            "guideline_cited":    GUIDELINES["msme_emd"]["name"] + " — " + GUIDELINES["msme_emd"]["provision"],
+            "guideline_cited":    "",
             "clarification_sought": "Written confirmation of MSME EMD exemption and required documentation.",
             "gap_addressed":      "MSME EMD exemption",
         })
@@ -284,82 +287,3 @@ def generate_prebid_queries(tender_data: Dict) -> List[Dict]:
             q["query_no"] = f"Q{i+1}"
 
     return queries[:15]
-
-
-def generate_prebid_letter_text(tender_data: Dict, queries: List[Dict]) -> str:
-    """Generate pre-bid letter as formatted text (for DOCX generation)."""
-
-    def _val(d, key="value"):
-        v = d.get(key, d) if isinstance(d, dict) else d
-        return str(v or "—")
-
-    today = date.today().strftime("%d %B %Y")
-    tender_no = _val(tender_data.get("tender_no","—"))
-    org_name = _val(tender_data.get("org_name","The Authority"))
-    tender_name = _val(tender_data.get("tender_name","—"))
-    contact = _val(tender_data.get("contact","—"))
-    query_deadline = _val(tender_data.get("prebid_query_date","—"))
-    estimated_cost = _val(tender_data.get("estimated_cost","—"))
-    query_format = str(tender_data.get("prebid_query_format_used","Standard letter format") or "Standard letter format")
-
-    lines = []
-    lines.append(f"Date: {today}")
-    lines.append("")
-    lines.append("To,")
-    lines.append(f"{org_name}")
-    if contact and contact != "—":
-        lines.append(f"Contact: {contact}")
-    lines.append("")
-    lines.append(f"Subject: Pre-Bid Queries — Ref: {tender_no} — {tender_name[:80]}")
-    lines.append("")
-    lines.append("Respected Sir/Madam,")
-    lines.append("")
-    lines.append(f"We refer to the above-mentioned Request for Proposal (RFP/NIT No. {tender_no}) "
-                 f"issued by {org_name} for {tender_name[:100]}, "
-                 f"with an estimated value of {estimated_cost}.")
-    lines.append("")
-    lines.append("We are interested in participating in this tender and, upon careful study of "
-                 "the RFP document, wish to seek clarification on the following points for the "
-                 "purpose of preparing a complete and compliant bid:")
-    lines.append("")
-    lines.append("─" * 70)
-
-    for q in queries:
-        lines.append("")
-        lines.append(f"QUERY {q.get('query_no','Q?')} — {q.get('gap_addressed','')}")
-        lines.append(f"Reference: Clause {q.get('clause_ref','—')}, Page {q.get('page_no','—')}")
-        rfp_text = q.get("rfp_text","")
-        if rfp_text and rfp_text != "—":
-            lines.append(f"RFP Text: \"{rfp_text[:300]}\"")
-        lines.append(f"Query: {q.get('query','')}")
-        guideline = q.get("guideline_cited","")
-        if guideline and guideline not in ("None","—",""):
-            lines.append(f"Applicable Guideline: {guideline}")
-        clarification = q.get("clarification_sought","")
-        if clarification:
-            lines.append(f"Clarification Sought: {clarification}")
-        lines.append("─" * 70)
-
-    lines.append("")
-    if query_deadline and query_deadline != "—":
-        lines.append(f"We request your kind consideration and written response to the above "
-                     f"queries at your earliest, preferably by {query_deadline}.")
-    else:
-        lines.append("We request your kind consideration and written response to the above queries.")
-    lines.append("")
-    lines.append("Thanking you,")
-    lines.append("")
-    lines.append("For Nascent Info Technologies Pvt. Ltd.")
-    lines.append("")
-    lines.append("")
-    lines.append("Hitesh Patel")
-    lines.append("Chief Administrative Officer")
-    lines.append("Nascent Info Technologies Pvt. Ltd.")
-    lines.append("A-805, Shapath IV, SG Highway, Prahlad Nagar, Ahmedabad – 380015, Gujarat")
-    lines.append("Tel: +91-79-40200400 | Email: nascent.tender@nascentinfo.com")
-    lines.append("Web: www.nascentinfo.com")
-    lines.append("")
-    lines.append("⚠  NOTE: Power of Attorney of Hitesh Patel EXPIRED 31-Mar-2026.")
-    lines.append("    Letter must be signed only after POA renewal is complete.")
-
-    return "\n".join(lines)

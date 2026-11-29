@@ -3,6 +3,8 @@ Bid Assistant v2 — AI that acts like a real bid manager
 Can answer, act, edit anything in the system in real-time.
 """
 import json, re, os
+
+import company as _co
 from pathlib import Path
 from datetime import datetime, date
 from typing import Dict, List, Any
@@ -133,8 +135,8 @@ def build_context() -> str:
         f"NASCENT:turnover_3yr=Rs.{finance.get('avg_turnover_last_3_fy',17.18)}Cr,"
         f"turnover_2yr=Rs.{finance.get('avg_turnover_last_2_fy',17.60)}Cr,"
         f"networth=Rs.{finance.get('net_worth_cr',26.09)}Cr,"
-        f"employees=67(21ITdev,11GIS),CMMI_L3_Dec2026,ISO9001_27001_20000_Sep2028,"
-        f"MSME=UDYAM-GJ-01-0007420,POA_EXPIRED_31Mar2026 | "
+        f"employees={_co.employees()},CMMI_L3_Dec2026,ISO9001_27001_Sep2028,"
+        f"MSME={_co.co().get('udyam','')},years={_co.years_in_operation()},address={_co.address()} | "
         f"PROJECTS:{proj_summary} | "
         f"RULES:DNB_count={dnb_count},preferred={pref_list},conditional={cond_list}"
     )
@@ -149,8 +151,7 @@ You have full access to all tender data, company profile, bid rules, and can TAK
 
 COMPANY: Nascent Info Technologies Pvt. Ltd., Ahmedabad, Gujarat
 - GIS, Smart City, eGovernance, Mobile App development company
-- MSME | CMMI L3 | ISO 9001/27001/20000 | 19 years | 67 employees
-- POA of Hitesh Patel EXPIRED 31-Mar-2026 — CRITICAL issue
+- MSME | CMMI L3 | ISO 9001/27001/20000 (exact facts are in the CONTEXT block — use only those)
 
 YOUR CAPABILITIES:
 1. ANSWER any question about tenders, profile, deadlines, eligibility, pipeline
@@ -674,12 +675,11 @@ def _offline_chat(user_message: str, history: List[Dict]) -> Dict:
 
     # ── 7. POA / COMPLIANCE ───────────────────────────────────────
     if any(x in msg for x in ["poa", "power of attorney", "signatory", "hitesh patel", "compliance"]):
-        poa_alert = company.get("poa_alert","POA expires 31-Mar-2026")
+        _sig = _co.signatory()
         response = (
-            f"Power of Attorney: Hitesh Patel (Chief Administrative Officer)\n"
-            f"Validity: {company.get('poa_validity','01/04/2025 - 31/03/2026')}\n"
-            f"STATUS: {poa_alert}\n"
-            f"Action required: Renew POA before signing any bid document."
+            f"Authorised signatory: {_sig.get('name','')} ({_sig.get('designation','')})\n"
+            f"POA: {company.get('poa_validity','')}\n"
+            f"Note: prepare a bid-specific POA when the RFP asks for one."
         )
         return _offline_return(response, history, user_message)
 
@@ -846,9 +846,9 @@ def _offline_chat(user_message: str, history: List[Dict]) -> Dict:
             f"PAN: {co.get('pan','AACCN3670J')} | GSTIN: {co.get('gstin','24AACCN3670J1ZG')}\n"
             f"Udyam/MSME: {co.get('udyam','UDYAM-GJ-01-0007420')}\n"
             f"Type: {co.get('type','IT / GIS / Smart City Solutions Provider')}\n"
-            f"Incorporated: {co.get('year_of_incorporation',2006)} | Years: {co.get('years_in_operation',19)}\n"
-            f"Address: {co.get('address','A-805, Shapath IV, SG Highway, Ahmedabad 380015')}\n"
-            f"MD: {co.get('md','Maulik Bhagat')} | CAO: Hitesh Patel\n"
+            f"Incorporated: {co.get('incorporated','')} | Years: {_co.years_in_operation()}\n"
+            f"Address: {_co.address()}\n"
+            f"MD: {co.get('md','')} | Signatory: {_co.signatory().get('name','')}\n"
             f"Email: {co.get('tender_email','nascent.tender@nascentinfo.com')}"
         )
         return _offline_return(response, history, user_message)
@@ -896,9 +896,9 @@ def _offline_chat(user_message: str, history: List[Dict]) -> Dict:
     # Check if it's a question about a topic we know
     topic_hints = {
         "emd": "EMD/Earnest Money: Nascent is MSME (UDYAM-GJ-01-0007420) — eligible for EMD exemption under PPP-MSME Order 2012. Always raise pre-bid query if EMD > 0.",
-        "msme": f"Nascent MSME: {company.get('udyam','UDYAM-GJ-01-0007420')} | Lifetime validity | Eligible for EMD exemption, purchase preference, 50% turnover relaxation.",
+        "msme": f"Nascent MSME: {company.get('udyam','UDYAM-GJ-01-0007420')} | Lifetime validity | Eligible for EMD exemption and purchase preference (check category: micro/small).",
         "blacklist": "Nascent is not blacklisted by any Govt dept, PSU, or statutory body. Self-declaration affidavit available.",
-        "solvency": f"Net worth: Rs. {finance.get('net_worth_cr',26.09)} Cr | Solvency certificate obtainable from banker (SBI, SG Highway Branch).",
+        "solvency": f"Net worth: Rs. {finance.get('net_worth_cr',26.09)} Cr | Solvency certificate from banker ({_co.banker()}).",
         "consortium": "Consortium/JV: Nascent can be Lead or Member. Check if tender allows consortium. Use Consortium module to register JV partners.",
         "gem": "GeM portal: Nascent can participate on GeM. GePNIC/eProcure/CPPP also supported.",
         "arcgis": "ArcGIS: Nascent uses ArcGIS but is NOT an Esri authorized partner. For Esri-partner requirement, this is a disqualifier.",

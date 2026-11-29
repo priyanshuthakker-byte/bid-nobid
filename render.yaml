@@ -13,6 +13,8 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: GEMINI_MODELS
+        sync: false
       - key: GDRIVE_CREDENTIALS
         sync: false
       - key: GDRIVE_FOLDER_ID

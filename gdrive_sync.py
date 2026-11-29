@@ -393,3 +393,26 @@ def vault_delete(file_id: str) -> bool:
     except Exception as e:
         _log(f"ERROR: Vault delete failed: {e}")
         return False
+
+
+def load_from_drive_bytes(filename: str) -> bytes:
+    """Download any file by name from the Drive folder (no JSON check, never creates the file)."""
+    if not _drive_service:
+        return b""
+    try:
+        from googleapiclient.http import MediaIoBaseDownload
+        folder_id = _get_folder_id()
+        q = f"name='{filename}' and trashed=false" + (f" and '{folder_id}' in parents" if folder_id else "")
+        files = _drive_service.files().list(q=q, fields="files(id)", pageSize=1,
+                                            supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get("files", [])
+        if not files:
+            return b""
+        buf = io.BytesIO()
+        dl = MediaIoBaseDownload(buf, _drive_service.files().get_media(fileId=files[0]["id"], supportsAllDrives=True))
+        done = False
+        while not done:
+            _, done = dl.next_chunk()
+        return buf.getvalue()
+    except Exception as e:
+        _log(f"ERROR: Drive byte load failed for {filename}: {e}")
+        return b""

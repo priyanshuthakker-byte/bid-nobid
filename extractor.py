@@ -428,121 +428,17 @@ def _classify_table(headers: list) -> str:
 
 
 def _score_pq_row(criterion_text: str) -> dict:
-    """
-    Rule-based Nascent eligibility check for a single PQ criterion.
-    Returns {status, remark}. Falls back to REVIEW if uncertain.
-    """
-    t = criterion_text.lower()
-
-    # Hard disqualifiers
-    if re.search(r'cert.in', t) and not re.search(r'sub.contract|consortium|can\s+be', t):
-        return {"status": "NOT-MET", "remark": "CERT-In empanelment required — Nascent not empanelled"}
-    if re.search(r'\bsap\b.*partner|oracle.*partner|esri.*authoris', t):
-        return {"status": "NOT-MET", "remark": "OEM partner authorization required — Nascent is not a partner"}
-    if re.search(r'civil|construction|road|bridge|building\s+work', t):
-        return {"status": "NOT-MET", "remark": "Civil/construction work — outside Nascent scope"}
-
-    # Turnover
-    cr_match = re.search(r'(?:turnover|annual turnover).*?(?:rs\.?|inr|₹)?\s*([\d,\.]+)\s*(?:cr|crore|lakh)?', t)
-    if cr_match:
-        try:
-            raw = cr_match.group(1).replace(",", "")
-            val = float(raw)
-            # If value looks like lakhs (< 100), convert to crore
-            if val < 100 and "lakh" not in t:
-                val = val  # treat as crore already (most tenders state in Cr)
-            if "lakh" in t:
-                val = val / 100  # convert lakh to crore
-            if val > 20:
-                return {"status": "NOT-MET", "remark": f"Turnover Rs.{val:.1f}Cr required — Nascent avg Rs.17.60Cr (2yr), Rs.17.18Cr (3yr)"}
-            elif val > 17.18:
-                return {"status": "CONDITIONAL", "remark": f"Turnover Rs.{val:.1f}Cr — MSME relaxation query needed (MSME Policy 2012)"}
-            else:
-                return {"status": "MET", "remark": f"Nascent avg turnover Rs.17.60Cr (2yr) — meets Rs.{val:.1f}Cr requirement"}
-        except (ValueError, AttributeError):
-            pass
-
-    # MSME
-    if re.search(r'\bmsme\b', t):
-        if re.search(r'regist|certif|udyam', t):
-            return {"status": "MET", "remark": "Nascent MSME registered — UDYAM-GJ-01-0007420"}
-
-    # CMMI
-    if re.search(r'cmmi', t):
-        lvl = re.search(r'level\s*(\d)', t)
-        if lvl and int(lvl.group(1)) <= 3:
-            return {"status": "MET", "remark": "Nascent CMMI DEV Level 3 — Valid Dec 2026"}
-        elif lvl and int(lvl.group(1)) > 3:
-            return {"status": "NOT-MET", "remark": f"CMMI Level {lvl.group(1)} required — Nascent holds Level 3 only"}
-        return {"status": "MET", "remark": "Nascent CMMI DEV Level 3 — Valid Dec 2026"}
-
-    # ISO
-    if re.search(r'iso\s*9001', t):
-        return {"status": "MET", "remark": "Nascent ISO 9001:2015 — Valid Sep 2028"}
-    if re.search(r'iso.?iec?\s*27001', t):
-        return {"status": "MET", "remark": "Nascent ISO/IEC 27001:2022 — Valid Sep 2028"}
-    if re.search(r'iso.?iec?\s*20000', t):
-        return {"status": "MET", "remark": "Nascent ISO/IEC 20000-1:2018 — Valid Sep 2028"}
-
-    # Company age / incorporation
-    if re.search(r'(?:incorporated|registered|years?\s+old|years?\s+in\s+operation)', t):
-        yr = re.search(r'(\d+)\s*years?', t)
-        if yr:
-            req = int(yr.group(1))
-            if req <= 19:
-                return {"status": "MET", "remark": f"Nascent incorporated 2006 — {2026 - 2006} years in operation"}
-            else:
-                return {"status": "CONDITIONAL", "remark": f"{req} years required — Nascent is 19 years old, query if rounding applies"}
-
-    # Employee count
-    emp_match = re.search(r'(?:employee|staff|manpower|resource).*?(\d+)', t)
-    if emp_match:
-        try:
-            req = int(emp_match.group(1))
-            if req <= 67:
-                return {"status": "MET", "remark": f"Nascent has 67 employees — meets {req} requirement"}
-            else:
-                return {"status": "CONDITIONAL", "remark": f"{req} employees required — Nascent has 67, raise pre-bid query (GFR 2017 Rule 144)"}
-        except ValueError:
-            pass
-
-    # Net worth / solvency
-    if re.search(r'net.?worth|solvenc', t):
-        cr_m = re.search(r'(?:rs\.?|inr|₹)?\s*([\d,\.]+)\s*(?:cr|crore)?', t)
-        if cr_m:
-            try:
-                req = float(cr_m.group(1).replace(",", ""))
-                if req <= 26.09:
-                    return {"status": "MET", "remark": f"Nascent net worth Rs.26.09Cr — meets Rs.{req:.2f}Cr requirement"}
-                else:
-                    return {"status": "NOT-MET", "remark": f"Net worth Rs.{req:.2f}Cr required — Nascent Rs.26.09Cr"}
-            except ValueError:
-                pass
-
-    # Experience / similar work
-    if re.search(r'(?:similar\s+work|similar\s+project|past\s+experience|executed.*project)', t):
-        val_m = re.search(r'(?:rs\.?|inr|₹)?\s*([\d,\.]+)\s*(?:cr|crore|lakh)?', t)
-        if val_m:
-            try:
-                val = float(val_m.group(1).replace(",", ""))
-                if "lakh" in t:
-                    val = val / 100
-                if val <= 61.19:
-                    return {"status": "MET", "remark": f"Nascent has projects up to Rs.61.19Cr (Pimpri consortium) — can show Rs.{val:.2f}Cr experience"}
-                else:
-                    return {"status": "CONDITIONAL", "remark": f"Rs.{val:.2f}Cr single project required — verify if consortium experience accepted"}
-            except ValueError:
-                pass
-        return {"status": "MET", "remark": "Nascent has 9 completed/ongoing GIS+eGov projects — experience likely matches"}
-
-    # GIS / tech domain match
-    if re.search(r'\bgis\b|geospatial|web\s*gis|mobile\s*gis|geoserver|postgis', t):
-        return {"status": "MET", "remark": "Core Nascent domain — strong match"}
-
-    return {"status": "REVIEW", "remark": "AI analysis recommended to verify against full tender clause"}
+    """Score one PQ row with the same NascentChecker the rest of the app uses
+    (company facts from nascent_profile.json — nothing hardcoded here)."""
+    try:
+        from nascent_checker import NascentChecker
+        r = NascentChecker().check_criteria(criterion_text)
+        return {"status": r["status"], "remark": r["remark"]}
+    except Exception as e:
+        return {"status": "Review", "remark": f"Manual review needed ({e})"}
 
 
-MAX_PLUMBER_PAGES = 30   # pdfplumber uses 10-20 MB per page on complex PDFs;
+MAX_PLUMBER_PAGES = int(__import__('os').environ.get('MAX_TABLE_PAGES', '50'))  # PQ/TQ tables are often after page 30; page state is released after each page;
 MAX_PLUMBER_FILE_MB = 8  # skip entirely for files bigger than this — too risky on 512MB Render
 
 def extract_tables_from_pdf(pdf_path: Path) -> dict:
@@ -791,6 +687,15 @@ def extract_tables_from_pdf(pdf_path: Path) -> dict:
                 except Exception as page_err:
                     logger.debug(f"[TableExtract] Page {page_no} error: {page_err}")
                     continue
+                finally:
+                    # free layout objects / cached chars for this page — keeps memory flat across pages
+                    try:
+                        page.close()
+                    except Exception:
+                        try:
+                            page.flush_cache()
+                        except Exception:
+                            pass
 
         # Quality score — proportion of key table types found
         found = sum([

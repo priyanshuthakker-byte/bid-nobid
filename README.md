@@ -1,16 +1,37 @@
-# Bid/No-Bid System
+# Bid/No-Bid System — Nascent Info Technologies
 
-FastAPI-based tender analysis and document generation platform.
+FastAPI tender analysis app with Nascent's bid skills built in (runs on free Gemini keys).
 
-## What Was Repaired
+## What changed (29-Nov-2026)
 
-- Fixed startup crash when Drive credentials are not configured.
-- Fixed background analysis crash caused by reading deleted `all_text`.
-- Fixed potential deadlock in milestone/post-award routes (`RLock`).
-- Added missing compatibility API routes used by `index.html`.
-- Added graceful fallback for PDF merge when LibreOffice/unoconv is unavailable.
-- Added runtime/deploy docs and env template.
-- Added v8 production backbone: Postgres, JWT auth, worker queue, ingestion registry scaffold.
+- **Tender247 connection removed** (login, 3-hourly auto-sync, document download, Settings screens). It stored the T247
+  password in plain text, turned off TLS checks and had stopped working on Render. Tender247 / GeM / any portal Excel
+  exports still import through **Dashboard → Import Excel**; the T247 ID field is kept (file-name rule).
+- **Analysis works again:** `ai_analyzer.py` matched to `main.py` (the 11-Jun upload broke every AI call), crash at the end of
+  every analysis fixed (`file_contents`), `/process` fixed, Gemini models updated (1.5 / 2.0 were shut down on
+  1-Jun-2026 — override with env `GEMINI_MODELS`), one verdict vocabulary (BID / CONDITIONAL / NO-BID / REVIEW).
+- **Eligibility checker fixed:** "company … turnover Rs 50 Cr" and "CMMI Level 5" were marked Met; "registered" matched GIS;
+  "3 criteria" read as Rs 3 Cr. Rule-based mode no longer drops the RFP's PQ rows.
+- **Company profile = single source of truth** (`nascent_profile.json`, read through `company.py`): letterhead address,
+  Bank of India, CA-certified turnover, net worth, signatory, contacts, 52 staff with category split, ISO 42001,
+  full experience statements (PCSCL, JuMC, VMC) and open CONFIRM items. Hardcoded facts removed from every module.
+- **Bid Skills page** (`skills/`): the Claude skills ported to the app —
+  Bid/No-Bid Form · Pre-Bid Query Letter (FINAL) · Forms & Annexures · Technical Proposal + TQ self-score ·
+  Final Check (read-only) · presentable Excel (Tender Register, BNB-Status rows). Every document passes the
+  `doc_lint` quality gate (retired address, leavers, emoji, ";" / "|" separators, placeholders).
+- Full RFP text is now saved per tender (`data/tender_text/`, backed up to Drive) so the skills read the whole RFP.
+- CI fixed (the workflow file started with pasted text and never ran); preflight now imports every module;
+  `tests/` covers the fixes plus an end-to-end run; smoke test no longer writes a fake tender into the live DB.
+
+## Bid Skills — how to use
+
+1. **Analyse Tender** → upload the RFP + all corrigenda (ZIP or files). This saves the full text.
+2. **Bid Skills** → pick the tender → run a skill. Each runs in the background (1–5 min) and gives a Word / Excel download.
+3. Run **Bid/No-Bid Form** first — the pre-bid letter and proposal reuse its PBQ markers and TQ table.
+4. **Final Check**: upload the finished bid package; the report lists blockers / fixes and the SHA-256 proof record.
+
+Without a working Gemini key the Bid/No-Bid Form and Forms fall back to rule-based output (clearly marked);
+the pre-bid letter, proposal and final check need the AI.
 
 ## Quick Start (Local)
 
@@ -45,12 +66,13 @@ This repo already contains `render.yaml` with:
 Set these in Render Dashboard:
 
 - Required:
-  - `GEMINI_API_KEY`
-  - `DATABASE_URL` (Render Postgres connection string)
-  - `JWT_SECRET`
-- Recommended:
+  - `GEMINI_API_KEY` (add `GEMINI_API_KEY_2` … `_9` for rotation)
   - `ADMIN_TOKEN`
+- Only if Postgres is used:
+  - `DATABASE_URL`, `JWT_SECRET` (never leave the default)
+- Recommended:
   - `ALLOWED_ORIGIN`
+  - `GEMINI_MODELS` (comma list, only to override the default model order)
 - Optional:
   - `GDRIVE_CREDENTIALS`
   - `GDRIVE_FOLDER_ID`
@@ -60,7 +82,7 @@ Set these in Render Dashboard:
 
 - **Google Drive sync**: optional. If not configured, app still runs normally.
 - **PDF merge**: if LibreOffice/unoconv is not present, API returns `status=unavailable` with a clear message instead of crashing.
-- **Tender247 auto-download**: currently returns `unavailable` by design on constrained hosting.
+- **Tender247**: no live connection (removed). Import the Excel export instead.
 
 ## Key API Endpoints
 

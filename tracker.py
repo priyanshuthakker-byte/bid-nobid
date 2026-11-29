@@ -4,6 +4,8 @@ FIXED: Removed dead loop that caused ValueError: too many values to unpack
 """
 
 import json, re
+
+import company
 from pathlib import Path
 from datetime import datetime, date
 from typing import Dict, List
@@ -127,23 +129,25 @@ def generate_doc_checklist(tender_data: Dict) -> List[Dict]:
     checklist = []
     pq = tender_data.get("pq_criteria", [])
 
+    c, f = company.co(), company.fin()
+    sig = company.signatory()
     standard = [
         {"id": "std-1",  "label": "Certificate of Incorporation (COI)", "category": "Company", "source": "Company Records", "done": False},
-        {"id": "std-2",  "label": "PAN Card — AACCN3670J (self-attested)", "category": "Company", "source": "Company Records", "done": False},
-        {"id": "std-3",  "label": "GST Registration Certificate — 24AACCN3670J1ZG (self-attested)", "category": "Company", "source": "Company Records", "done": False},
-        {"id": "std-4",  "label": "MSME/Udyam Registration Certificate — UDYAM-GJ-01-0007420", "category": "Company", "source": "Lifetime validity", "done": False},
+        {"id": "std-2",  "label": f"PAN Card — {c.get('pan','')} (self-attested)", "category": "Company", "source": "Company Records", "done": False},
+        {"id": "std-3",  "label": f"GST Registration Certificate — {c.get('gstin','')} (self-attested)", "category": "Company", "source": "Company Records", "done": False},
+        {"id": "std-4",  "label": f"MSME/Udyam Registration Certificate — {c.get('udyam','')}", "category": "Company", "source": "Lifetime validity", "done": False},
         {"id": "std-5",  "label": "Audited Balance Sheet FY 2022-23", "category": "Financial", "source": "CA/Accounts", "done": False},
         {"id": "std-6",  "label": "Audited Balance Sheet FY 2023-24", "category": "Financial", "source": "CA/Accounts", "done": False},
         {"id": "std-7",  "label": "Audited Balance Sheet FY 2024-25", "category": "Financial", "source": "CA/Accounts", "done": False},
-        {"id": "std-8",  "label": "CA Certificate — Avg Annual IT/ITeS Turnover (3yr avg Rs.17.18 Cr)", "category": "Financial", "source": "CA Anuj J. Sharedalal & Co.", "done": False},
+        {"id": "std-8",  "label": f"CA Certificate — Avg Annual Turnover (3yr avg Rs.{company.avg_turnover(3)} Cr)", "category": "Financial", "source": f.get("ca_firm", "CA"), "done": False},
         {"id": "std-9",  "label": "Non-Blacklisting Declaration (on letterhead, notarized)", "category": "Legal", "source": "Prepare + Notarise", "done": False},
-        {"id": "std-10", "label": "⚠ Power of Attorney — Hitesh Patel (CAO) — EXPIRED 31-Mar-2026 — MUST RENEW BEFORE SUBMISSION", "category": "Legal", "source": "URGENT: Management action required", "done": False},
+        {"id": "std-10", "label": f"Power of Attorney / Board Resolution — {sig.get('name','')} ({sig.get('designation','')}) — bid-specific POA if the RFP asks", "category": "Legal", "source": c.get("poa_validity", "Management"), "done": False},
         {"id": "std-11", "label": "Covering Letter / Bid Submission Letter on Company Letterhead", "category": "Bid", "source": "Generate from system", "done": False},
         {"id": "std-12", "label": "CMMI V2.0 Level 3 Certificate — valid till 19-Dec-2026 (Benchmark ID: 68617)", "category": "Certification", "source": "CUNIX Infotech Pvt. Ltd.", "done": False},
         {"id": "std-13", "label": "ISO 9001:2015 Certificate — valid till 08-Sep-2028 (Cert: 25EQPE64)", "category": "Certification", "source": "Assurance Quality Certification LLC", "done": False},
         {"id": "std-14", "label": "ISO 27001:2022 Certificate — valid till 08-Sep-2028 (Cert: 25EQPG58)", "category": "Certification", "source": "Assurance Quality Certification LLC", "done": False},
         {"id": "std-15", "label": "ISO 20000-1:2018 Certificate — valid till 08-Sep-2028 (Cert: 25ZQZQ030409IT)", "category": "Certification", "source": "IQCS UK Ltd", "done": False},
-        {"id": "std-16", "label": "Employee Strength Declaration (67 employees, all IT/ITeS)", "category": "HR", "source": "Prepare on company letterhead", "done": False},
+        {"id": "std-16", "label": f"Employee Strength Certificate ({company.employees()} on rolls — confirm from live HR sheet)", "category": "HR", "source": "Prepare on company letterhead", "done": False},
         {"id": "std-17", "label": "Work Orders + Completion Certificates for qualifying projects", "category": "Experience", "source": "From project files", "done": False},
     ]
     checklist.extend(standard)

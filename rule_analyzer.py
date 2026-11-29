@@ -1,13 +1,15 @@
 """
 Rule Analyzer v1 — Zero-API Tender Analyst
-Logic: keyword pattern matching + NascentChecker eligibility + hardcoded bid rules from NASCENT_CONTEXT.
+Logic: keyword pattern matching + NascentChecker eligibility + bid rules from nascent_profile.json.
 Produces identical JSON output format as analyze_with_gemini() — no UI changes needed.
 
-Bid decision rules are derived from ai_analyzer.NASCENT_CONTEXT (single source of truth).
+Company facts come from nascent_profile.json (company.py).
 """
 
 import re
 import json
+
+import company
 import logging
 from pathlib import Path
 from typing import Dict, List, Any, Optional, Tuple
@@ -100,9 +102,6 @@ DOMAIN_KEYWORDS = {
 # Negative match → company cannot do this → hard disqualifiers
 HARD_DISQUALIFIERS = [
     # Tech stack Nascent doesn't have
-    ("cert-in empanelled", "CERT-In empanelment required — Nascent not empanelled. Cannot subcontract this."),
-    ("cert-in empanelment", "CERT-In empanelment required — Nascent not empanelled."),
-    ("stqc certified", "STQC certification required — Nascent not STQC certified."),
     ("sap partner", "SAP Partner authorization required — Nascent is not SAP partner."),
     ("sap authorized", "SAP Authorized partner required — Nascent is not SAP partner."),
     ("oracle partner", "Oracle Partner authorization required — Nascent is not Oracle partner."),
@@ -118,11 +117,9 @@ HARD_DISQUALIFIERS = [
     ("civil works", "Civil/construction work — Nascent is an IT company, not a civil contractor."),
     ("road construction", "Road construction tender — out of scope."),
     ("building construction", "Building construction tender — out of scope."),
-    ("construction of", "Construction tender — likely out of scope for IT company."),
     # Defence
     ("defence procurement", "Defence procurement tender — out of scope."),
     ("ministry of defence", "Defence ministry tender — out of scope."),
-    ("weapons", "Weapons/defence tender — out of scope."),
     # Pure manpower
     ("manpower supply", "Pure manpower supply tender — Nascent is not a staffing company."),
     ("staff supply", "Pure staffing tender — out of scope."),
@@ -136,7 +133,8 @@ CONDITIONAL_TRIGGERS = [
     ("asp.net", "ASP.NET mandatory — raise pre-bid query on Java/Spring Boot equivalence."),
     ("microsoft sql server mandatory", "MS SQL Server mandatory — Nascent primary DB is PostgreSQL. Raise query."),
     ("sql server mandatory", "SQL Server mandatory — raise pre-bid query on PostgreSQL equivalence."),
-    ("cert-in", "CERT-In required — check if subcontracting allowed. Raise pre-bid query."),
+    ("cert-in empanel", "CERT-In empanelment mentioned — confirm whether it applies to the bidder or only to the security auditor; raise pre-bid query."),
+    ("stqc", "STQC mentioned — confirm whether it applies to the bidder; raise pre-bid query."),
     ("office in the state", "State office required — Nascent is Gujarat-based only. Raise pre-bid query."),
     ("local office", "Local office may be required — Nascent is Gujarat-based. Raise query."),
     ("resident office", "Resident office required — raise pre-bid query citing GFR 2017 Rule 144."),
@@ -325,8 +323,10 @@ def _score_domain(text: str) -> Tuple[int, List[str]]:
 
 
 def _check_hard_disqualifiers(text: str) -> List[Dict]:
-    """Check for hard NO-BID conditions. Returns list of triggered disqualifiers."""
-    t_lower = text.lower()
+    """Hard NO-BID conditions — checked only on the title / NIT part (first ~4000 chars),
+    not the whole RFP: GCC boilerplate ("civil works", "supply of equipment") appears
+    in most IT RFPs and used to force a false NO-BID."""
+    t_lower = text[:4000].lower()
     triggered = []
     for pattern, reason in HARD_DISQUALIFIERS:
         if pattern in t_lower:
@@ -347,8 +347,8 @@ def _check_turnover_eligibility(text: str, profile: Dict) -> Dict:
     """Check turnover requirement against Nascent financials."""
     required = _extract_amount_cr(text)
     fin = profile.get("finance", {})
-    avg2 = fin.get("avg_turnover_last_2_fy", 17.60)
-    avg3 = fin.get("avg_turnover_last_3_fy", 17.18)
+    avg2 = fin.get("avg_turnover_last_2_fy", company.avg_turnover(2))
+    avg3 = fin.get("avg_turnover_last_3_fy", company.avg_turnover(3))
     avg5 = fin.get("avg_turnover_last_5_fy", 16.23)
 
     if required is None:
@@ -385,7 +385,7 @@ def _check_turnover_eligibility(text: str, profile: Dict) -> Dict:
                 "MSME entities are eligible for relaxation in turnover criteria. Nascent Info Technologies is "
                 f"registered MSME (UDYAM-GJ-01-0007420). Request confirmation if MSME relaxation applies to the "
                 f"Rs.{required}Cr requirement under Clause [X].' "
-                "Also check if 5-yr average or individual year turnover (Rs.20.42Cr in FY21-22) is acceptable."
+                f"Also ask whether the best 3 of the last 5 years can be counted ({company.turnover_line(5)})."
             )
         }
     else:
@@ -504,33 +504,15 @@ def _build_pq_criteria(text: str, profile: Dict) -> List[Dict]:
                 check_result = None
                 criteria_type = "General"
 
-                if any(x in row_lower for x in ["turnover", "annual turnover", "financial turnover"]):
-                    check_result = checker.check_turnover(row)
-                    criteria_type = "Turnover"
-                elif any(x in row_lower for x in ["registration", "incorporated", "company registration"]):
-                    check_result = checker.check_company_registration(row)
-                    criteria_type = "Company Registration"
-                elif any(x in row_lower for x in ["experience", "similar work", "project", "executed"]):
-                    check_result = checker.check_similar_work_experience(row)
-                    criteria_type = "Experience"
-                elif any(x in row_lower for x in ["net worth", "networth", "solvency"]):
-                    check_result = checker.check_net_worth(row)
-                    criteria_type = "Net Worth / Solvency"
-                elif any(x in row_lower for x in ["employee", "manpower", "staff", "resource"]):
-                    check_result = checker.check_employee_count(row)
-                    criteria_type = "Employees"
-                elif any(x in row_lower for x in ["cmmi", "iso", "cert-in", "msme", "certificate"]):
-                    check_result = checker.check_certifications(row)
-                    criteria_type = "Certifications"
-                elif any(x in row_lower for x in ["blacklist", "debar", "litigation"]):
-                    check_result = checker.check_blacklist(row)
-                    criteria_type = "Legal / Blacklist"
+                # one dispatcher — the old code called 5 methods that never existed,
+                # so every PQ row from the RFP was silently dropped
+                check_result = checker.check_criteria(row)
 
                 if check_result:
                     criteria.append({
                         "sl_no": str(sl),
                         "clause_ref": f"PQ Criteria {sl}",
-                        "criteria": row[:300],
+                        "criteria": row,
                         "details": f"Auto-extracted from PQ section — verify against original document",
                         "nascent_status": check_result.get("status", "Review"),
                         "nascent_remark": check_result.get("remark", "See full document")
@@ -650,38 +632,29 @@ def _determine_verdict(
 # ─── CHECKLIST BUILDER ────────────────────────────────────────────────────────
 
 # Standard documents always needed in govt tenders
-_STANDARD_DOCS = [
-    ("Company Registration Certificate / MoA", True,
-     "Certificate of Incorporation + MoA/AoA (self-attested copy)"),
-    ("PAN Card", True, "Company PAN — self-attested Xerox"),
-    ("GST Registration Certificate", True, "GSTIN 24AACCN3670J1ZG — self-attested"),
-    ("Audited Balance Sheet + P&L (last 3 FY)", True,
-     "FY 2022-23, 2023-24, 2024-25 — signed by CA Anuj J. Sharedalal"),
-    ("CA Certificate for Turnover", True,
-     "Annual turnover certificate on CA letterhead with UDIN"),
-    ("MSME / Udyam Registration Certificate", True,
-     "UDYAM-GJ-01-0007420 — Lifetime validity"),
-    ("CMMI Level 3 Certificate", True,
-     "CMMI V2.0 Dev, Benchmark 68617, valid till 19-Dec-2026"),
-    ("ISO 9001:2015 Certificate", True,
-     "Cert No. 25EQPE64, valid till 08-Sep-2028"),
-    ("ISO/IEC 27001:2022 Certificate", True,
-     "Cert No. 25EQPG58, valid till 08-Sep-2028"),
-    ("Work Order Copies (similar projects)", True,
-     "Scan copies — WO from client on letterhead"),
-    ("Completion / Satisfactory Performance Certificate", True,
-     "From client — per tender format or plain letter"),
-    ("Employee Strength Certificate", True,
-     "On company letterhead — signed by authorized signatory"),
-    ("Self-Declaration / Non-Blacklisting Affidavit", True,
-     "Notarized on stamp paper — signed by Hitesh Patel (POA valid till 31-Mar-2026)"),
-    ("Power of Attorney / Authorization", True,
-     "Authorizing Hitesh Patel (CAO) to sign bid documents — expires 31-Mar-2026"),
-    ("Solvency Certificate from Banker", False,
-     "From SBI, SG Highway Branch — obtain on demand"),
-    ("Net Worth Certificate from CA", False,
-     "Net worth Rs. 26.09 Cr as of latest FY — on CA letterhead"),
-]
+def _standard_docs():
+    """Always-needed documents — details from nascent_profile.json."""
+    c, f, sig = company.co(), company.fin(), company.signatory()
+    yrs = sorted(company.turnover_by_year())[-3:]
+    return [
+        ("Company Registration Certificate / MoA", True, "Certificate of Incorporation + MoA/AoA (self-attested copy)"),
+        ("PAN Card", True, f"Company PAN {c.get('pan','')} — self-attested"),
+        ("GST Registration Certificate", True, f"GSTIN {c.get('gstin','')} — self-attested"),
+        ("Audited Balance Sheet + P&L (last 3 FY)", True, f"FY {', '.join(yrs)} — {f.get('ca_firm','CA')}"),
+        ("CA Certificate for Turnover", True, "Annual turnover certificate on CA letterhead with UDIN"),
+        ("MSME / Udyam Registration Certificate", True, f"{c.get('udyam','')} — {c.get('udyam_note','')}"),
+        ("CMMI Level 3 Certificate", True, "Check validity — expires 19-Dec-2026"),
+        ("ISO 9001:2015 Certificate", True, "Certificate copy"),
+        ("ISO/IEC 27001:2022 Certificate", True, "Certificate copy"),
+        ("Work Order Copies (similar projects)", True, "WO from client on letterhead"),
+        ("Completion / Satisfactory Performance Certificate", True, "From client — per tender format or plain letter"),
+        ("Employee Strength Certificate", True, f"From HR — {company.employees()} on rolls (confirm from live HR sheet)"),
+        ("Self-Declaration / Non-Blacklisting Affidavit", True, f"Notarised on stamp paper — signed by {sig.get('name','')}"),
+        ("Power of Attorney / Board Resolution", True, f"Authorising {sig.get('name','')} ({sig.get('designation','')}) — bid-specific POA if the RFP asks"),
+        ("Solvency Certificate from Banker", False, f"From {company.banker()} — check the RFP's age rule"),
+        ("Net Worth Certificate from CA", False, f"Net worth Rs. {company.net_worth()} Cr (FY 2024-25) — on CA letterhead"),
+    ]
+
 
 _CONDITIONAL_DOCS = [
     ("emd", "EMD Demand Draft / Bank Guarantee or Udyam EMD Exemption Certificate",
@@ -711,7 +684,7 @@ def _build_checklist(text: str, profile: Dict) -> List[Dict]:
     items = []
 
     # Always-required documents
-    for doc_name, mandatory, hint in _STANDARD_DOCS:
+    for doc_name, mandatory, hint in _standard_docs():
         items.append({
             "sl_no": str(sl),
             "document": doc_name,
@@ -1188,6 +1161,7 @@ def analyze_with_rules(text: str, prebid_passed: bool = False) -> Dict[str, Any]
         "_hard_disqualifiers": [d["reason"] for d in hard_disqs],
         "_conditionals": [c["reason"] for c in conditionals],
         "_prebid_queries": prebid_queries,
+        "prebid_queries": [{"query_no": f"Q{i}", "query": q} for i, q in enumerate(prebid_queries, 1)],
     }
 
     return result
