@@ -144,3 +144,12 @@ class ExperienceStrictTests(unittest.TestCase):
     def test_undated_project_not_met_for_recency(self):
         import experience
         self.assertNotEqual(experience.match("one GIS project of Rs 8 crore in the last 5 years", projects=self.P)["status"], "Met")
+
+
+class ExperienceAlternativesTests(unittest.TestCase):
+    def test_or_accepts_either(self):
+        import experience
+        P = [{"name": "GIS city", "client": "Ahmedabad Municipal Corporation", "value_cr": 10, "status": "Completed", "tags": ["GIS"]}]
+        self.assertEqual(experience.match("one project of GIS or ERP of Rs 5 crore", projects=P)["status"], "Met")
+        self.assertEqual(experience.match("one project of ERP / GIS of Rs 5 crore", projects=P)["status"], "Met")
+        self.assertNotEqual(experience.match("one mobile GIS project of Rs 5 crore for Govt / ULB", projects=P)["status"], "Met")

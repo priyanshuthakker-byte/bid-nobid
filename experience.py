@@ -112,9 +112,21 @@ def is_govt(p: Dict) -> bool:
                                 "district", "council", "institute"))
 
 
+def alternatives(text: str) -> bool:
+    """True when the clause lists kinds of work as choices ("GIS or ERP", "web portal / mobile app"),
+    not as one combined requirement ("mobile GIS")."""
+    t = " " + text.lower().replace("\n", " ") + " "
+    hits = sorted((m.start(), m.end(), d) for d, kws in DOMAINS.items() for k in kws for m in re.finditer(re.escape(k), t))
+    for (s1, e1, d1), (s2, e2, d2) in zip(hits, hits[1:]):
+        gap = t[e1:s2]
+        if d1 != d2 and 0 <= len(gap) <= 30 and re.search(r"\bor\b|/|\beither\b|and/or", gap):
+            return True
+    return False
+
+
 def read_criterion(text: str, est_cost_cr: float = 0) -> Dict:
     t = text.lower().replace("\n", " ")
-    need: Dict = {"domains": criterion_domains(text), "value_cr": 0.0, "count": 1, "years": None,
+    need: Dict = {"domains": criterion_domains(text), "any_of": alternatives(text), "value_cr": 0.0, "count": 1, "years": None,
                   "govt": bool(re.search(r"\b(government|govt|psu|ulb|public sector|state|central)\b", t)),
                   "completed": bool(re.search(r"\bcomplet|successfully (executed|implemented)|executed\b", t))}
     # value: "Rs. 5 crore", "INR 50 lakh", "₹ 2.5 Cr"
@@ -157,7 +169,10 @@ def match(text: str, est_cost_cr: float = 0, projects: List[Dict] = None) -> Dic
         # every kind of work the clause names must be there ("mobile GIS" needs mobile AND GIS);
         # the generic "software / eGovernance" word is satisfied by any software project
         core = need["domains"] - {"egov"} if len(need["domains"]) > 1 else need["domains"]
-        exact = core <= dom or (core == {"egov"} and bool(dom & SOFTWARE))
+        if need["any_of"]:
+            exact = bool(core & dom) or ("egov" in need["domains"] and bool(dom & SOFTWARE))
+        else:
+            exact = core <= dom or (core == {"egov"} and bool(dom & SOFTWARE))
         partial = bool(dom & need["domains"]) and not exact
         broad = bool(dom & SOFTWARE) and bool(need["domains"] & ({"egov"} | SOFTWARE)) and not exact
         if not (exact or partial or broad):
