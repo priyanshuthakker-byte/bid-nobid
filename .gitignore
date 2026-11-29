@@ -23,3 +23,9 @@ config_settings.json
 # OS
 .DS_Store
 Thumbs.db
+data/activity.json
+data/vault/
+data/vault_index.json
+data/consortium.json
+data/watchlist.json
+data/letterhead.docx

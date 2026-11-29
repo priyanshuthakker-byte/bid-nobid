@@ -21,5 +21,9 @@ services:
         sync: false
       - key: ADMIN_TOKEN
         sync: false
+      - key: TEAM_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
       - key: ALLOWED_ORIGIN
         sync: false

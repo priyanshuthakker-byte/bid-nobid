@@ -227,8 +227,13 @@ def check_admin(request: Request):
     if not ADMIN_TOKEN:
         return  # No token configured → open (backward compat for local dev)
     token = request.headers.get("X-Admin-Token", "") or request.query_params.get("token", "")
-    if token != ADMIN_TOKEN:
-        raise HTTPException(403, "Admin token required. Set X-Admin-Token header.")
+    if token == ADMIN_TOKEN:
+        return
+    import auth as _auth   # a signed-in team member may open settings too
+    tok = request.cookies.get(_auth.COOKIE, "")
+    if tok and _auth.read_token(tok):
+        return
+    raise HTTPException(403, "Admin token required. Set X-Admin-Token header.")
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 auth_scheme = HTTPBearer(auto_error=False)
@@ -416,6 +421,11 @@ async def lifespan(app: FastAPI):
 
     drive_ok = init_drive()
     print(f"Google Drive: {'Connected' if drive_ok else 'Not configured'}")
+    try:
+        import persist
+        persist.restore_all()   # settings, vault index, partners, watchlist, letterhead
+    except Exception as _pe:
+        print(f"persist restore failed: {_pe}")
     if not drive_ok:
         print("WARNING: Google Drive not configured — tenders_db.json is ephemeral on Render!")
 
@@ -547,6 +557,38 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+# ── Team login: every page and API needs a signed-in person (see auth.py) ─────
+import auth as _auth
+import api_v2 as _api_v2
+from fastapi.responses import RedirectResponse
+
+
+@app.middleware("http")
+async def _require_login(request: Request, call_next):
+    path = request.url.path
+    user = _auth.user_from_request(request)
+    if not user and not _auth.is_public(path) and request.method != "OPTIONS":
+        wants_html = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+        if wants_html:
+            return RedirectResponse("/login?next=" + path, status_code=303)
+        return JSONResponse({"detail": "Please sign in"}, status_code=401)
+    token = _api_v2.current_user.set(user or "Team")
+    try:
+        return await call_next(request)
+    finally:
+        _api_v2.current_user.reset(token)
+
+
+app.include_router(_api_v2.router)
+
+
+def _log_activity(tid, text: str):
+    try:
+        _api_v2.log_activity(tid, text)
+    except Exception as e:
+        print(f"activity log failed: {e}")
+
 
 # ── DB helpers ───────────────────────────────────────────────────────────────
 def load_db() -> dict:
@@ -711,19 +753,44 @@ def prebid_passed(date_str: str) -> bool:
 # ══════════════════════════════════════════════════════════════════════════════
 
 @app.get("/", response_class=HTMLResponse)
-async def root():
+def root():
+    """New TenderIQ app (7 screens). The previous interface stays at /classic."""
+    page = BASE_DIR / "static" / "app.html"
+    if not page.exists():
+        return classic()
+    return HTMLResponse(content=page.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/classic", response_class=HTMLResponse)
+def classic():
     index = BASE_DIR / "index.html"
     if index.exists():
         return HTMLResponse(content=index.read_text(encoding="utf-8"))
-    return HTMLResponse("<h1>Bid/No-Bid v6.2</h1>")
+    return HTMLResponse("<h1>Bid/No-Bid</h1>")
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    page = BASE_DIR / "static" / "login.html"
+    return HTMLResponse(content=page.read_text(encoding="utf-8") if page.exists() else "<h1>Login</h1>")
+
+
+@app.get("/assets/{name}")
+def static_asset(name: str):
+    from fastapi.responses import FileResponse
+    for folder in (BASE_DIR / "static", BASE_DIR / "assets"):
+        f = folder / Path(name).name
+        if f.is_file():
+            return FileResponse(f, headers={"Cache-Control": "public, max-age=3600"})
+    raise HTTPException(404, "Not found")
 
 @app.get("/healthz")
-async def healthz():
+def healthz():
     return {"status": "ok"}
 
 
 @app.get("/health/deep")
-async def health_deep():
+def health_deep():
     db_state = "disabled"
     if settings.database_enabled and engine is not None:
         try:
@@ -741,7 +808,7 @@ async def health_deep():
     }
 
 @app.get("/health")
-async def health():
+def health():
     config = load_config()
     db = load_db()
     ai_keys = get_all_api_keys()
@@ -758,7 +825,7 @@ async def health():
 
 
 @app.post("/auth/bootstrap-admin")
-async def bootstrap_admin(data: dict = Body(...)):
+def bootstrap_admin(data: dict = Body(...)):
     if not settings.database_enabled:
         raise HTTPException(400, "DATABASE_URL is required for user auth")
     username = str(data.get("username", "")).strip()
@@ -774,7 +841,7 @@ async def bootstrap_admin(data: dict = Body(...)):
 
 
 @app.post("/auth/login")
-async def login(data: dict = Body(...)):
+def login(data: dict = Body(...)):
     if not settings.database_enabled:
         raise HTTPException(400, "DATABASE_URL is required for user auth")
     username = str(data.get("username", "")).strip()
@@ -788,7 +855,7 @@ async def login(data: dict = Body(...)):
 
 
 @app.get("/auth/me")
-async def auth_me(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+def auth_me(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
     user = _current_user(credentials)
     if not user:
         raise HTTPException(401, "Not authenticated")
@@ -796,7 +863,7 @@ async def auth_me(credentials: HTTPAuthorizationCredentials | None = Depends(aut
 
 
 @app.post("/work-items")
-async def create_work_item(
+def create_work_item(
     data: dict = Body(...),
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -816,7 +883,7 @@ async def create_work_item(
 
 
 @app.get("/work-items/{item_id}")
-async def get_work_item(
+def get_work_item(
     item_id: int,
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -839,7 +906,7 @@ async def get_work_item(
 
 
 @app.post("/platform/sync-json-to-postgres")
-async def sync_json_to_postgres(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+def sync_json_to_postgres(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
     _require_role(credentials, {"admin"})
     if not settings.database_enabled:
         raise HTTPException(400, "DATABASE_URL is required")
@@ -863,7 +930,7 @@ async def sync_json_to_postgres(credentials: HTTPAuthorizationCredentials | None
 
 
 @app.get("/platform/tenders")
-async def list_platform_tenders(
+def list_platform_tenders(
     limit: int = 50,
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -897,7 +964,7 @@ async def list_platform_tenders(
 
 
 @app.get("/platform/sources")
-async def list_platform_sources(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
+def list_platform_sources(credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme)):
     _require_role(credentials, {"admin", "analyst", "viewer"})
     if not settings.database_enabled:
         raise HTTPException(400, "DATABASE_URL is required")
@@ -919,7 +986,7 @@ async def list_platform_sources(credentials: HTTPAuthorizationCredentials | None
 
 
 @app.post("/platform/sources")
-async def upsert_platform_source(
+def upsert_platform_source(
     data: dict = Body(...),
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -945,7 +1012,7 @@ async def upsert_platform_source(
 
 
 @app.post("/platform/ingestion/run")
-async def run_ingestion(
+def run_ingestion(
     data: dict = Body(...),
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -973,7 +1040,7 @@ async def run_ingestion(
 
 
 @app.post("/platform/ingestion/preview")
-async def preview_ingestion(
+def preview_ingestion(
     data: dict = Body(...),
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -1002,7 +1069,7 @@ async def preview_ingestion(
 
 
 @app.get("/platform/ingested")
-async def list_ingested(
+def list_ingested(
     limit: int = 100,
     source_name: str = "",
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
@@ -1034,7 +1101,7 @@ async def list_ingested(
 
 
 @app.post("/platform/clauses/index")
-async def enqueue_clause_index(
+def enqueue_clause_index(
     data: dict = Body(...),
     credentials: HTTPAuthorizationCredentials | None = Depends(auth_scheme),
 ):
@@ -1054,7 +1121,7 @@ async def enqueue_clause_index(
 
 
 @app.get("/platform/clauses")
-async def list_clause_evidence(
+def list_clause_evidence(
     t247_id: str = "",
     source_record_id: int = 0,
     clause_type: str = "",
@@ -1090,7 +1157,7 @@ async def list_clause_evidence(
         }
 
 @app.get("/api-quota-status")
-async def api_quota_status():
+def api_quota_status():
     """Lightweight status endpoint used by dashboard UI."""
     keys = get_all_api_keys()
     return {
@@ -1167,7 +1234,7 @@ def record_token_usage(input_tokens: int, output_tokens: int, key_masked: str = 
 
 
 @app.get("/token-usage")
-async def token_usage():
+def token_usage():
     """Return today's and all-time Gemini token/call usage — persisted on Drive."""
     keys = get_all_api_keys()
     data = _load_token_log()
@@ -1222,7 +1289,7 @@ async def token_usage():
 
 # ══ SELF-DIAGNOSE ════════════════════════════════════════════════════════════
 @app.get("/diagnose")
-async def diagnose():
+def diagnose():
     results = []
     overall = "OK"
 
@@ -1239,7 +1306,7 @@ async def diagnose():
 
     chk("Database", lambda: ("WARN","Database empty","Import Excel or upload tenders_db.json") if len(load_db().get("tenders",{}))==0 else ("OK",f"{len(load_db().get('tenders',{}))} tenders in database",""))
     chk("Google Drive", lambda: ("OK","Google Drive connected","") if drive_available() else (("ERROR","GDRIVE_CREDENTIALS not set — data will be LOST on restart","Add env var in Render dashboard") if not os.environ.get("GDRIVE_CREDENTIALS") else ("WARN","Drive credentials set but connection failed","Check JSON format")))
-    chk("Gemini AI", lambda: ("OK",f"Key configured ({load_config().get('gemini_api_key','')[:8]}...)","") if load_config().get("gemini_api_key") else ("ERROR","No Gemini API key","Settings → add key from aistudio.google.com"))
+    chk("Gemini AI", lambda: ("OK",f"{len(get_all_api_keys())} key(s) configured","") if load_config().get("gemini_api_key") else ("ERROR","No Gemini API key","Settings → add key from aistudio.google.com"))
     chk("BOQ Engine", lambda: ("OK","BOQ engine loaded","") if BOQ_AVAILABLE else ("ERROR","boq_engine.py missing","Add boq_engine.py to GitHub repo"))
     chk("Required Files", lambda: (("OK","All required files present","") if not [f for f in ["extractor.py","company.py","skills/bnb.py","nascent_checker.py","ai_analyzer.py","excel_processor.py","prebid_generator.py","chatbot.py","gdrive_sync.py","tracker.py","nascent_profile.json"] if not (BASE_DIR/f).exists()] else ("ERROR",f"Missing: {', '.join([f for f in ['extractor.py','company.py','skills/bnb.py','nascent_checker.py','ai_analyzer.py','excel_processor.py','prebid_generator.py','chatbot.py','gdrive_sync.py','tracker.py','nascent_profile.json'] if not (BASE_DIR/f).exists()])}", "Add to GitHub")))
     chk("Company Profile", lambda: ("OK","Profile complete","") if (BASE_DIR/"nascent_profile.json").exists() and all(k in json.loads((BASE_DIR/"nascent_profile.json").read_text()) for k in ["company","finance","certifications","employees","projects","bid_rules"]) else ("WARN","Profile incomplete or missing","Company Profile → fill all sections"))
@@ -1261,7 +1328,7 @@ async def diagnose():
                         "error": sum(1 for r in results if r["status"]=="ERROR")}}
 
 @app.post("/diagnose/ai")
-async def diagnose_with_ai(data: dict = Body(...)):
+def diagnose_with_ai(data: dict = Body(...)):
     error_text = data.get("error", "").strip()
     if not error_text:
         raise HTTPException(400, "No error text provided")
@@ -1327,7 +1394,7 @@ async def import_excel(file: UploadFile = File(...)):
         tmp.unlink(missing_ok=True)
 
 @app.post("/sync-excel-latest")
-async def sync_excel_latest():
+def sync_excel_latest():
     if not LATEST_EXCEL_FILE.exists():
         raise HTTPException(404, "No previously imported Excel found. Import once first.")
     tenders = process_excel(str(LATEST_EXCEL_FILE))
@@ -1348,7 +1415,7 @@ async def sync_excel_latest():
 
 # ══ DASHBOARD ═══════════════════════════════════════════════════════════════
 @app.get("/dashboard")
-async def dashboard():
+def dashboard():
     db = load_db()
     tenders = list(db["tenders"].values())
     return {"stats": {
@@ -1364,7 +1431,7 @@ async def dashboard():
     }, "tenders": sorted(tenders, key=lambda t: days_left(t.get("deadline", "999")))}
 
 @app.get("/ops/daily-report")
-async def ops_daily_report():
+def ops_daily_report():
     summary = _compute_ops_summary()
     return {"status": "success", "summary": summary}
 
@@ -1477,16 +1544,16 @@ def _build_daily_digest() -> dict:
     return digest
 
 @app.get("/tenders")
-async def get_all_tenders():
+def get_all_tenders():
     return {"tenders": list(load_db()["tenders"].values())}
 
 # ══ TENDER OPS ══════════════════════════════════════════════════════════════
 @app.post("/prebid-queries")
-async def get_prebid_queries_post(data: dict = Body(...)):
+def get_prebid_queries_post(data: dict = Body(...)):
     return {"queries": generate_prebid_queries(data)}
 
 @app.get("/prebid-queries/{t247_id}")
-async def get_saved_prebid_queries(t247_id: str):
+def get_saved_prebid_queries(t247_id: str):
     return {"queries": get_tender(t247_id).get("prebid_queries", [])}
 
 @app.post("/tender/{t247_id}/generate-prebid-letter")
@@ -1505,7 +1572,7 @@ async def generate_prebid_letter(t247_id: str):
 
 
 @app.post("/tender/{t247_id}/analyze-compliance")
-async def analyze_compliance(t247_id: str):
+def analyze_compliance(t247_id: str):
     """
     Basic compliance scanner (rule-based) to avoid UI failures.
     """
@@ -1542,21 +1609,21 @@ async def analyze_compliance(t247_id: str):
     }
 
 @app.post("/tender/{t247_id}/status")
-async def update_status(t247_id: str, data: dict = Body(...)):
+def update_status(t247_id: str, data: dict = Body(...)):
     t = get_tender(t247_id)
     t.update(data)
     save_tender(t247_id, t)
     return {"status": "saved"}
 
 @app.get("/tender/{t247_id}")
-async def get_tender_detail(t247_id: str):
+def get_tender_detail(t247_id: str):
     t = get_tender(t247_id)
     if not t:
         raise HTTPException(404, f"Tender {t247_id} not found")
     return t
 
 @app.post("/tender/{t247_id}/reanalyse")
-async def reanalyse_tender(t247_id: str):
+def reanalyse_tender(t247_id: str):
     """Re-run AI analysis using saved raw text from DB."""
     tender = get_tender(t247_id)
     if not tender:
@@ -1589,14 +1656,14 @@ async def reanalyse_tender(t247_id: str):
     }
 
 @app.get("/tender-quickview/{t247_id}")
-async def tender_quickview(t247_id: str):
+def tender_quickview(t247_id: str):
     t = get_tender(t247_id)
     if not t:
         raise HTTPException(404, "Not found")
     return t
 
 @app.post("/tender/{t247_id}/skip")
-async def skip_tender(t247_id: str, data: dict = Body(...)):
+def skip_tender(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     t.update({"status": "Not Interested", "skip_reason": data.get("reason", "Not interested"), "skipped_at": datetime.now().isoformat()})
@@ -1605,7 +1672,7 @@ async def skip_tender(t247_id: str, data: dict = Body(...)):
     return {"status": "skipped"}
 
 @app.post("/tender/{t247_id}/restore")
-async def restore_tender(t247_id: str):
+def restore_tender(t247_id: str):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     t["status"] = "Identified"
@@ -1616,7 +1683,7 @@ async def restore_tender(t247_id: str):
     return {"status": "restored"}
 
 @app.get("/tender/{t247_id}/excel-snapshot")
-async def tender_excel_snapshot(t247_id: str):
+def tender_excel_snapshot(t247_id: str):
     """Return structured snapshot from T247 Excel data — zero API cost, instant."""
     t = get_tender(t247_id)
     if not t:
@@ -1657,7 +1724,7 @@ async def tender_excel_snapshot(t247_id: str):
     return snap
 
 @app.post("/tender/{t247_id}/reclassify")
-async def reclassify_tender(t247_id: str):
+def reclassify_tender(t247_id: str):
     from excel_processor import classify_tender
     db = load_db()
     t = db["tenders"].get(t247_id, {})
@@ -1672,7 +1739,7 @@ async def reclassify_tender(t247_id: str):
     return {"status": "reclassified", "verdict": r["verdict"], "reason": r["reason"]}
 
 @app.post("/tender/{t247_id}/set-verdict")
-async def set_verdict_manual(t247_id: str, payload: dict):
+def set_verdict_manual(t247_id: str, payload: dict):
     """Human override — lock verdict so AI reclassify cannot change it."""
     verdict = (payload.get("verdict") or "").upper().strip()
     if verdict not in ("BID", "NO-BID", "CONDITIONAL", "REVIEW"):
@@ -1694,7 +1761,7 @@ async def set_verdict_manual(t247_id: str, payload: dict):
     return {"status": "ok", "verdict": verdict, "manual_verdict": not payload.get("_clear_manual")}
 
 @app.post("/reclassify-all")
-async def reclassify_all():
+def reclassify_all():
     from excel_processor import classify_tender
     db = load_db()
     counts = {}
@@ -1749,7 +1816,7 @@ async def process_files(
 
 
 @app.get("/analyse-status/{job_id}")
-async def analyse_status(job_id: str):
+def analyse_status(job_id: str):
     import time as _time
     job = _get_job(job_id)
     if not job:
@@ -1796,6 +1863,13 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
             else:
                 shutil.copy2(dest, extract_dir / fname)
         file_names = [fc[0] for fc in file_contents]
+        # keep the original tender documents (vault → Drive); tagged with the job, re-tagged once the tender ID is known
+        _vault_ids = []
+        for _n, _b in file_contents:
+            try:
+                _vault_ids.append(_vault_add(_n, _b, "tender-rfp", "application/octet-stream", t247_id=f"job:{job_id}")["id"])
+            except Exception as _ve:
+                print(f"RFP vault save failed: {_ve}")
         del file_contents  # free PDF bytes — already on disk
 
         doc_files = []
@@ -2093,6 +2167,15 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
             t247_id = ("A-" + _key) if _key and _key not in ("_", "—") else f"A-{job_id}"
             _set_job(job_id, t247_id=t247_id)
         try:
+            _v = _load_vault()
+            for _it in _v:
+                if _it.get("id") in _vault_ids:
+                    _it["t247_id"] = str(t247_id)
+            _save_vault(_v)
+        except Exception as _ve:
+            print(f"RFP vault re-tag failed: {_ve}")
+        _log_activity(t247_id, "Tender documents analysed: " + ", ".join(file_names)[:300])
+        try:
             from skills import textstore
             textstore.save(t247_id, all_text)   # full RFP text for the Bid Skills
         except Exception as _tse:
@@ -2228,7 +2311,7 @@ async def generate_technical_proposal_alias(t247_id: str):
     return await generate_technical_proposal(t247_id)
 
 @app.post("/merge-submission-pdf/{t247_id}")
-async def merge_submission_pdf(t247_id: str):
+def merge_submission_pdf(t247_id: str):
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
@@ -2268,11 +2351,11 @@ async def merge_submission_pdf(t247_id: str):
     }
 
 @app.post("/tender/{t247_id}/merge-pdf")
-async def merge_submission_pdf_alias(t247_id: str):
-    return await merge_submission_pdf(t247_id)
+def merge_submission_pdf_alias(t247_id: str):
+    return merge_submission_pdf(t247_id)
 
 @app.post("/tender/{t247_id}/draft/generate")
-async def generate_tender_draft(t247_id: str, data: dict = Body(default={})):
+def generate_tender_draft(t247_id: str, data: dict = Body(default={})):
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
@@ -2283,7 +2366,7 @@ async def generate_tender_draft(t247_id: str, data: dict = Body(default={})):
     return {"status": "success", "t247_id": t247_id, "doc_type": doc_type, "filename": path.name, "content": content}
 
 @app.get("/tender/{t247_id}/draft")
-async def get_tender_draft(t247_id: str, doc_type: str = "analysis"):
+def get_tender_draft(t247_id: str, doc_type: str = "analysis"):
     doc_type = _safe_doc_type(doc_type)
     path = _draft_path(t247_id, doc_type)
     if not path.exists():
@@ -2295,7 +2378,7 @@ async def get_tender_draft(t247_id: str, doc_type: str = "analysis"):
     return {"status": "success", "t247_id": t247_id, "doc_type": doc_type, "filename": path.name, "content": path.read_text(encoding="utf-8")}
 
 @app.post("/tender/{t247_id}/draft/save")
-async def save_tender_draft(t247_id: str, data: dict = Body(...)):
+def save_tender_draft(t247_id: str, data: dict = Body(...)):
     content = str(data.get("content", ""))
     doc_type = _safe_doc_type(data.get("doc_type", "analysis"))
     if not content.strip():
@@ -2305,14 +2388,14 @@ async def save_tender_draft(t247_id: str, data: dict = Body(...)):
     return {"status": "saved", "filename": path.name, "size_kb": round(path.stat().st_size / 1024, 1)}
 
 @app.post("/tender/{t247_id}/draft/chat-edit")
-async def chat_edit_tender_draft(t247_id: str, data: dict = Body(...)):
+def chat_edit_tender_draft(t247_id: str, data: dict = Body(...)):
     instruction = str(data.get("instruction", "")).strip()
     doc_type = _safe_doc_type(data.get("doc_type", "analysis"))
     content = str(data.get("content", "")).strip()
     if not instruction:
         raise HTTPException(400, "Edit instruction is required")
     if not content:
-        draft = await get_tender_draft(t247_id, doc_type)
+        draft = get_tender_draft(t247_id, doc_type)
         content = draft.get("content", "")
 
     cfg = load_config()
@@ -2346,7 +2429,7 @@ async def chat_edit_tender_draft(t247_id: str, data: dict = Body(...)):
     return {"status": "success", "t247_id": t247_id, "doc_type": doc_type, "filename": path.name, "content": edited}
 
 @app.get("/tender/{t247_id}/draft/download")
-async def download_tender_draft(t247_id: str, doc_type: str = "analysis"):
+def download_tender_draft(t247_id: str, doc_type: str = "analysis"):
     doc_type = _safe_doc_type(doc_type)
     path = _draft_path(t247_id, doc_type)
     if not path.exists():
@@ -2414,6 +2497,14 @@ def _skill_call(name: str, tid: str, tender: dict, progress, files=None) -> dict
             (OUTPUT_DIR / x["filename"]).write_bytes(x["data"])
     except Exception:
         pass
+    # keep every generated document with the tender (vault → Google Drive, survives restarts)
+    docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    for f in [{"filename": out["filename"], "data": out["data"]}] + list(out.get("extra_files", [])):
+        try:
+            _vault_add(f["filename"], f["data"], "tender-doc", docx, t247_id=str(tid), skill=name)
+        except Exception as e:
+            print(f"vault save failed for {f['filename']}: {e}")
+    _log_activity(tid, f"{SKILL_NAMES.get(name, name)} built: {out['filename']}")
     return out
 
 
@@ -2452,7 +2543,7 @@ async def skill_final_check(t247_id: str, background_tasks: BackgroundTasks, fil
 
 
 @app.post("/skills/{name}/{t247_id}")
-async def skill_start(name: str, t247_id: str, background_tasks: BackgroundTasks):
+def skill_start(name: str, t247_id: str, background_tasks: BackgroundTasks):
     if name not in ("bnb", "prebid", "forms", "proposal"):
         raise HTTPException(404, "Unknown skill")
     if not get_tender(t247_id):
@@ -2464,7 +2555,7 @@ async def skill_start(name: str, t247_id: str, background_tasks: BackgroundTasks
 
 
 @app.get("/skills/status/{job_id}")
-async def skill_status(job_id: str):
+def skill_status(job_id: str):
     job = _get_job(job_id)
     if not job:
         raise HTTPException(404, "Job not found (the server may have restarted — run it again)")
@@ -2475,7 +2566,7 @@ async def skill_status(job_id: str):
 
 
 @app.get("/skills/file/{job_id}/{idx}")
-async def skill_file(job_id: str, idx: int):
+def skill_file(job_id: str, idx: int):
     from fastapi.responses import Response
     job = _get_job(job_id)
     files = ((job or {}).get("result") or {}).get("files", [])
@@ -2490,7 +2581,7 @@ async def skill_file(job_id: str, idx: int):
 
 
 @app.get("/skills/tenders")
-async def skill_tender_list(q: str = "", limit: int = 60):
+def skill_tender_list(q: str = "", limit: int = 60):
     """Tenders that can use the skills (have full text or an analysis), newest analysis first."""
     from skills import textstore
     q = q.lower().strip()
@@ -2510,7 +2601,7 @@ async def skill_tender_list(q: str = "", limit: int = 60):
 
 
 @app.get("/skills/excel/register")
-async def skill_excel_register(verdict: str = "", search: str = ""):
+def skill_excel_register(verdict: str = "", search: str = ""):
     from fastapi.responses import Response
     from skills.excel import tender_register
     ts = list(load_db()["tenders"].values())
@@ -2526,7 +2617,7 @@ async def skill_excel_register(verdict: str = "", search: str = ""):
 
 
 @app.get("/skills/excel/bnb-tracker")
-async def skill_excel_bnb_tracker(ids: str = ""):
+def skill_excel_bnb_tracker(ids: str = ""):
     """BNB-Status rows (19 columns, sheet order) for the given tender IDs (comma separated) or all with a BNB form."""
     from fastapi.responses import Response
     from skills.excel import bnb_tracker_rows, tracker_row_from_tender
@@ -2542,7 +2633,7 @@ async def skill_excel_bnb_tracker(ids: str = ""):
 
 # ══ DOWNLOAD ─────────────────────────────────────────────────────────────────
 @app.get("/download/{filename}")
-async def download_file(filename: str):
+def download_file(filename: str):
     # FIX: Path traversal guard — resolve and assert inside OUTPUT_DIR
     fp = (OUTPUT_DIR / Path(filename).name).resolve()
     output_resolved = OUTPUT_DIR.resolve()
@@ -2557,13 +2648,13 @@ async def download_file(filename: str):
     )
 
 @app.get("/reports")
-async def list_reports():
+def list_reports():
     return [{"filename": f.name, "size_kb": round(f.stat().st_size / 1024, 1),
              "created": datetime.fromtimestamp(f.stat().st_mtime).strftime("%d %b %Y %H:%M")}
             for f in sorted(OUTPUT_DIR.glob("BidNoBid_*.docx"), key=lambda f: f.stat().st_mtime, reverse=True)[:100]]
 
 @app.get("/reports-list")
-async def reports_list():
+def reports_list():
     try:
         db = load_db()
         reports = []
@@ -2585,7 +2676,7 @@ async def reports_list():
 # ══ CONFIG (admin-guarded) ════════════════════════════════════════════════════
 @app.get("/config-full")
 @app.get("/config")
-async def get_config_route(request: Request):
+def get_config_route(request: Request):
     check_admin(request)
     config = load_config()
     key = config.get("gemini_api_key", "")
@@ -2611,7 +2702,7 @@ async def get_config_route(request: Request):
     }
 
 @app.post("/config")
-async def update_config_route(request: Request, data: dict = Body(...)):
+def update_config_route(request: Request, data: dict = Body(...)):
     check_admin(request)
     config = load_config()
     if data.get("gemini_api_key"):
@@ -2649,7 +2740,7 @@ async def update_config_route(request: Request, data: dict = Body(...)):
 
 # ══ PROFILE ══════════════════════════════════════════════════════════════════
 @app.get("/profile")
-async def get_profile():
+def get_profile():
     from nascent_checker import load_profile
     import company as _company
     profile = load_profile()
@@ -2667,7 +2758,7 @@ async def get_profile():
     return profile
 
 @app.post("/profile")
-async def update_profile(data: dict = Body(...)):
+def update_profile(data: dict = Body(...)):
     project_tabs = data.get("project_tabs", []) or []
     if project_tabs:
         flat_projects = []
@@ -2824,11 +2915,11 @@ async def import_profile_excel(file: UploadFile = File(...)):
 
 # ══ BOQ ══════════════════════════════════════════════════════════════════════
 @app.get("/boq/constants")
-async def boq_constants():
+def boq_constants():
     return get_boq_constants()
 
 @app.get("/boq/{t247_id}")
-async def get_boq(t247_id: str):
+def get_boq(t247_id: str):
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
@@ -2840,7 +2931,7 @@ async def get_boq(t247_id: str):
     return {"t247_id": t247_id, "tender_name": name, "boq": {"items": items, "margin_pct": 15.0, "gst_pct": 18.0}, "source": "auto"}
 
 @app.post("/boq/{t247_id}")
-async def save_boq(t247_id: str, data: dict = Body(...)):
+def save_boq(t247_id: str, data: dict = Body(...)):
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
@@ -2850,7 +2941,7 @@ async def save_boq(t247_id: str, data: dict = Body(...)):
     return {"status": "saved", "totals": result}
 
 @app.post("/boq/{t247_id}/regenerate")
-async def regenerate_boq(t247_id: str):
+def regenerate_boq(t247_id: str):
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
@@ -2858,7 +2949,7 @@ async def regenerate_boq(t247_id: str):
 
 # ══ CHECKLIST ════════════════════════════════════════════════════════════════
 @app.get("/checklist/{t247_id}")
-async def get_checklist(t247_id: str):
+def get_checklist(t247_id: str):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     if "doc_checklist" in t:
@@ -2866,7 +2957,7 @@ async def get_checklist(t247_id: str):
     return {"checklist": generate_doc_checklist(t), "t247_id": t247_id}
 
 @app.post("/checklist/{t247_id}")
-async def save_checklist(t247_id: str, data: dict = Body(...)):
+def save_checklist(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     t["doc_checklist"] = data.get("checklist", [])
@@ -2877,7 +2968,7 @@ async def save_checklist(t247_id: str, data: dict = Body(...)):
     return {"status": "saved", "completion_pct": pct}
 
 @app.post("/checklist/{t247_id}/item")
-async def toggle_checklist_item(t247_id: str, data: dict = Body(...)):
+def toggle_checklist_item(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     cl = t.get("doc_checklist", [])
@@ -2894,27 +2985,27 @@ async def toggle_checklist_item(t247_id: str, data: dict = Body(...)):
 
 # ══ PIPELINE / ANALYTICS ═════════════════════════════════════════════════════
 @app.get("/alerts")
-async def get_alerts():
+def get_alerts():
     return {"alerts": get_deadline_alerts()}
 
 @app.get("/pipeline")
-async def get_pipeline():
+def get_pipeline():
     return {"stages": get_pipeline_stats(), "stage_list": PIPELINE_STAGES, "stage_colors": STAGE_COLORS}
 
 @app.get("/win-loss")
-async def get_win_loss():
+def get_win_loss():
     return get_win_loss_stats()
 
 @app.get("/analytics/win-loss")
-async def get_win_loss_alias():
+def get_win_loss_alias():
     return get_win_loss_stats()
 
 @app.get("/analytics")
-async def get_analytics_alias():
+def get_analytics_alias():
     return get_win_loss_stats()
 
 @app.post("/tender/{t247_id}/stage")
-async def update_stage(t247_id: str, data: dict = Body(...)):
+def update_stage(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     if "status" in data: t["status"] = data["status"]
@@ -2928,7 +3019,7 @@ async def update_stage(t247_id: str, data: dict = Body(...)):
 
 @app.post("/bid-result/{t247_id}")
 @app.post("/tender/{t247_id}/bid-result")
-async def save_bid_result(t247_id: str, data: dict = Body(...)):
+def save_bid_result(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     t.update({"outcome": data.get("outcome", ""), "outcome_value": data.get("value", ""),
@@ -2941,15 +3032,15 @@ async def save_bid_result(t247_id: str, data: dict = Body(...)):
     return {"status": "saved"}
 
 @app.post("/bid-result")
-async def save_bid_result_without_path(data: dict = Body(...)):
+def save_bid_result_without_path(data: dict = Body(...)):
     t247_id = str(data.get("t247_id", "")).strip()
     if not t247_id:
         raise HTTPException(400, "t247_id is required")
-    return await save_bid_result(t247_id, data)
+    return save_bid_result(t247_id, data)
 
 # ══ PRE-BID ══════════════════════════════════════════════════════════════════
 @app.post("/prebid-sent/{t247_id}")
-async def mark_prebid_sent(t247_id: str, data: dict = Body(...)):
+def mark_prebid_sent(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db["tenders"].get(t247_id, {})
     t.update({"prebid_sent": True, "prebid_sent_at": datetime.now().isoformat(),
@@ -2961,18 +3052,18 @@ async def mark_prebid_sent(t247_id: str, data: dict = Body(...)):
 
 # ══ CHAT ════════════════════════════════════════════════════════════════════
 @app.post("/chat")
-async def chat(data: dict = Body(...)):
+def chat(data: dict = Body(...)):
     message = data.get("message", "").strip()
     if not message:
         raise HTTPException(400, "Empty message")
     return process_message(message, load_history())
 
 @app.get("/chat/history")
-async def get_chat_history():
+def get_chat_history():
     return {"history": load_history()}
 
 @app.delete("/chat/history")
-async def clear_chat_history():
+def clear_chat_history():
     h = OUTPUT_DIR / "chat_history.json"
     if h.exists():
         h.unlink()
@@ -2980,18 +3071,18 @@ async def clear_chat_history():
 
 # ══ SKIPPED ═════════════════════════════════════════════════════════════════
 @app.get("/skipped")
-async def get_skipped():
+def get_skipped():
     db = load_db()
     return {"skipped": [t for t in db["tenders"].values() if t.get("status") == "Not Interested"]}
 
 @app.get("/skipped-tenders")
-async def get_skipped_alias():
+def get_skipped_alias():
     db = load_db()
     return {"tenders": [t for t in db["tenders"].values() if t.get("status") == "Not Interested"]}
 
 # ══ DRIVE (admin-guarded) ════════════════════════════════════════════════════
 @app.post("/sync-drive")
-async def sync_drive(request: Request):
+def sync_drive(request: Request):
     check_admin(request)
     if not drive_available():
         return JSONResponse({"status": "error", "message": "Google Drive not connected"}, status_code=400)
@@ -3005,11 +3096,11 @@ async def sync_drive(request: Request):
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 @app.post("/sync-sheets")
-async def sync_sheets(request: Request):
-    return await sync_drive(request)
+def sync_sheets(request: Request):
+    return sync_drive(request)
 
 @app.get("/drive-status")
-async def drive_status():
+def drive_status():
     db = load_db()
     return {"drive_connected": drive_available(),
             "tenders_in_memory": len(db.get("tenders", {})),
@@ -3017,7 +3108,7 @@ async def drive_status():
             "db_size_kb": round(DB_FILE.stat().st_size / 1024) if DB_FILE.exists() else 0}
 
 @app.get("/letterhead/status")
-async def letterhead_status():
+def letterhead_status():
     lh_docx = OUTPUT_DIR / "letterhead.docx"
     return {
         "has_letterhead": lh_docx.exists(),
@@ -3026,8 +3117,8 @@ async def letterhead_status():
     }
 
 @app.get("/letterhead-status")
-async def letterhead_status_alias():
-    return await letterhead_status()
+def letterhead_status_alias():
+    return letterhead_status()
 
 @app.post("/letterhead/upload")
 async def upload_letterhead(file: UploadFile = File(...)):
@@ -3041,6 +3132,8 @@ async def upload_letterhead(file: UploadFile = File(...)):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     dest = OUTPUT_DIR / "letterhead.docx"
     dest.write_bytes(content)
+    import persist
+    persist.backup(dest)
     return {"status": "ok", "filename": dest.name, "size_kb": round(dest.stat().st_size / 1024, 1)}
 
 @app.post("/upload-letterhead")
@@ -3066,7 +3159,7 @@ async def upload_db(request: Request, file: UploadFile = File(...)):
 
 # ══ EXPORT ══════════════════════════════════════════════════════════════════
 @app.get("/export-tenders")
-async def export_tenders(verdict: str = "", search: str = ""):
+def export_tenders(verdict: str = "", search: str = ""):
     try:
         import openpyxl
         from openpyxl.styles import Font, PatternFill, Alignment
@@ -3126,11 +3219,11 @@ async def export_tenders(verdict: str = "", search: str = ""):
 
 # ══ OFFLINE MODE STATUS (public — no admin guard) ════════════════════════════
 @app.get("/api/mode")
-async def get_api_mode():
+def get_api_mode():
     """Public endpoint — tells frontend if AI key is configured (no key value exposed)."""
     cfg = load_config()
-    has_key = bool(cfg.get("gemini_api_key","").strip())
-    has_groq = bool(cfg.get("groq_api_key","").strip())
+    has_key = bool(get_all_api_keys())   # env GEMINI_API_KEY(S) or keys saved in Settings
+    has_groq = bool(cfg.get("groq_api_key","").strip() or os.environ.get("GROQ_API_KEY", ""))
     return {
         "has_gemini_key": has_key,
         "has_groq_key": has_groq,
@@ -3142,7 +3235,7 @@ async def get_api_mode():
 
 # ══ API KEY USAGE MAP ════════════════════════════════════════════════════════
 @app.get("/api/key-usage-map")
-async def api_key_usage_map():
+def api_key_usage_map():
     """Returns complete map of which features use Gemini API keys and when."""
     return {
         "summary": "Gemini API keys are ONLY used for manual user-triggered actions. All background auto-tasks are rule-based (zero API cost).",
@@ -3171,21 +3264,21 @@ async def api_key_usage_map():
 
 # ══ TEST ════════════════════════════════════════════════════════════════════
 @app.get("/test-ai")
-async def test_ai():
+def test_ai():
     """Quick single-key test (legacy)."""
     from ai_analyzer import get_api_key, call_gemini
     key = get_api_key()
     if not key:
         return {"status": "error", "message": "No API key configured"}
     try:
-        result = call_gemini('Return this exact JSON: {"status":"ok"}', key)
+        result = call_gemini('Return this exact JSON: {"status":"ok"}', key, max_tokens=50, timeout=25)
         return {"status": "success", "gemini_response": result[:80]}
     except Exception as e:
         return {"status": "error", "error": str(e)[:200]}
 
 
 @app.get("/test-ai-keys")
-async def test_ai_keys():
+def test_ai_keys():
     """Ping every configured key with a tiny 5-token call.
     Returns live status per key — working / rate_limited / invalid / no_key."""
     import urllib.request, urllib.error, json as _json, time as _t
@@ -3366,7 +3459,7 @@ def _run_daily_digest_scheduler():
         _bg_stop.wait(55)
 
 @app.post("/ops/daily-digest/generate")
-async def generate_daily_digest():
+def generate_daily_digest():
     try:
         digest = _build_daily_digest()
         return {"status": "success", **digest}
@@ -3374,7 +3467,7 @@ async def generate_daily_digest():
         raise HTTPException(500, f"Digest generation failed: {e}")
 
 @app.get("/ops/daily-digest")
-async def get_daily_digest():
+def get_daily_digest():
     p = OUTPUT_DIR / "daily_digest_latest.json"
     if p.exists():
         try:
@@ -3386,7 +3479,7 @@ async def get_daily_digest():
     return {"status": "success", **digest, "scheduler": dict(_digest_state)}
 
 @app.get("/ops/daily-digest.txt")
-async def download_daily_digest_text():
+def download_daily_digest_text():
     p = OUTPUT_DIR / "daily_digest_latest.txt"
     if not p.exists():
         _build_daily_digest()
@@ -3398,7 +3491,7 @@ async def download_daily_digest_text():
 
 # ── TENDER UPDATE (alias for status) ─────────────────────────
 @app.post("/tender/{t247_id}/update")
-async def update_tender_fields(t247_id: str, body: dict = Body(...)):
+def update_tender_fields(t247_id: str, body: dict = Body(...)):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id))
@@ -3415,84 +3508,123 @@ async def update_tender_fields(t247_id: str, body: dict = Body(...)):
     return {"status": "ok", "t247_id": t247_id}
 
 
-# ── VAULT (doc storage — disk-backed so it survives restarts) ────
+# ── VAULT (company documents) — one file per document, backed up to Drive ────
 _VAULT_FILE = OUTPUT_DIR / "vault_index.json"
+_VAULT_DIR = OUTPUT_DIR / "vault"
 _vault_lock = threading.Lock()
 
+
+def _vault_path(fid: str) -> Path:
+    return _VAULT_DIR / f"{re.sub(r'[^0-9a-f-]', '', fid)}.bin"
+
+
 def _load_vault() -> list:
+    import persist
     with _vault_lock:
+        persist.restore(_VAULT_FILE)
         try:
-            if _VAULT_FILE.exists():
-                return json.loads(_VAULT_FILE.read_text(encoding="utf-8"))
+            items = json.loads(_VAULT_FILE.read_text(encoding="utf-8")) if _VAULT_FILE.exists() else []
         except Exception:
-            pass
-        return []
+            items = []
+        # one-time migration: old index kept the whole file as base64 inside the JSON
+        moved = False
+        for it in items:
+            if it.get("b64"):
+                _VAULT_DIR.mkdir(parents=True, exist_ok=True)
+                _vault_path(it["id"]).write_bytes(base64.b64decode(it.pop("b64")))
+                persist.backup(_vault_path(it["id"]), f"vault_{it['id']}.bin")
+                moved = True
+        if moved:
+            _VAULT_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        return items
+
 
 def _save_vault(vault: list):
+    import persist
     with _vault_lock:
         _VAULT_FILE.parent.mkdir(exist_ok=True, parents=True)
-        _VAULT_FILE.write_text(json.dumps(vault, indent=2), encoding="utf-8")
+        _VAULT_FILE.write_text(json.dumps([{k: v for k, v in f.items() if k != "b64"} for f in vault], indent=2), encoding="utf-8")
+    persist.backup(_VAULT_FILE)
 
-@app.get("/vault/list")
-async def vault_list():
-    vault = _load_vault()
-    return {"files": [{k: v for k, v in f.items() if k != "b64"} for f in vault]}
 
-@app.post("/vault/upload")
-async def vault_upload(file: UploadFile = File(...), category: str = "general"):
-    import base64
-    data = await file.read()
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(413, "File too large (max 50MB)")
-    entry = {
-        "id": str(uuid.uuid4()),
-        "name": file.filename,
-        "category": category,
-        "size": len(data),
-        "uploaded_at": datetime.now().isoformat(),
-        "b64": base64.b64encode(data).decode(),
-        "mime": file.content_type or "application/octet-stream",
-    }
+def _vault_add(name: str, data: bytes, category: str, mime: str, **extra) -> dict:
+    import persist
+    entry = {"id": str(uuid.uuid4()), "name": Path(name or "file").name, "category": category, "size": len(data),
+             "uploaded_at": datetime.now().isoformat(), "mime": mime or "application/octet-stream", **extra}
+    _VAULT_DIR.mkdir(parents=True, exist_ok=True)
+    _vault_path(entry["id"]).write_bytes(data)
+    persist.backup(_vault_path(entry["id"]), f"vault_{entry['id']}.bin")
     vault = _load_vault()
     vault.append(entry)
     _save_vault(vault)
-    return {"status": "ok", "file": {k: v for k, v in entry.items() if k != "b64"}}
+    return entry
+
+
+def _vault_bytes(fid: str) -> bytes:
+    import persist
+    p = _vault_path(fid)
+    persist.restore(p, f"vault_{fid}.bin")
+    return p.read_bytes() if p.exists() else b""
+
+
+@app.get("/vault/list")
+def vault_list(category: str = "", t247_id: str = ""):
+    files = _load_vault()
+    if category:
+        files = [f for f in files if f.get("category") == category]
+    if t247_id:
+        files = [f for f in files if str(f.get("t247_id", "")) == str(t247_id)]
+    return {"files": files}
+
+
+@app.post("/vault/upload")
+async def vault_upload(file: UploadFile = File(...), category: str = "general", t247_id: str = ""):
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large (max 50MB)")
+    extra = {"t247_id": t247_id} if t247_id else {}
+    entry = await asyncio.to_thread(_vault_add, file.filename, data, category, file.content_type, **extra)
+    return {"status": "ok", "file": entry}
+
 
 @app.delete("/vault/delete/{file_id}")
-async def vault_delete(file_id: str):
+def vault_delete(file_id: str):
     vault = _load_vault()
     before = len(vault)
     vault = [f for f in vault if f.get("id") != file_id]
     _save_vault(vault)
+    try:
+        _vault_path(file_id).unlink(missing_ok=True)
+    except Exception:
+        pass
     return {"status": "ok", "deleted": before - len(vault)}
 
+
 @app.get("/vault/download/{file_id}")
-async def vault_download(file_id: str):
-    import base64
+def vault_download(file_id: str):
     from fastapi.responses import Response
-    vault = _load_vault()
-    f = next((x for x in vault if x.get("id") == file_id), None)
-    if not f:
+    f = next((x for x in _load_vault() if x.get("id") == file_id), None)
+    data = _vault_bytes(file_id) if f else b""
+    if not f or not data:
         raise HTTPException(404, "File not found")
-    return Response(content=base64.b64decode(f["b64"]),
-                    media_type=f.get("mime","application/octet-stream"),
+    return Response(content=data, media_type=f.get("mime", "application/octet-stream"),
                     headers={"Content-Disposition": f'attachment; filename="{f["name"]}"'})
 
 
 # ── POST-AWARD MILESTONES ─────────────────────────────────────
 @app.get("/post-award/{t247_id}/milestones")
-async def get_milestones(t247_id: str):
+def get_milestones(t247_id: str):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id), {})
     return {"milestones": t.get("milestones", []), "invoices": t.get("invoices", [])}
 
 @app.get("/milestones/{t247_id}")
-async def get_milestones_alias(t247_id: str):
-    return await get_milestones(t247_id)
+def get_milestones_alias(t247_id: str):
+    return get_milestones(t247_id)
 
 @app.post("/post-award/{t247_id}/milestones")
-async def add_milestone(t247_id: str, body: dict = Body(...)):
+def add_milestone(t247_id: str, body: dict = Body(...)):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id))
@@ -3515,7 +3647,7 @@ async def add_milestone(t247_id: str, body: dict = Body(...)):
     return {"status": "ok", "milestone": new_ms}
 
 @app.post("/post-award/{t247_id}/milestones/setup")
-async def setup_milestones(t247_id: str, body: dict = Body(...)):
+def setup_milestones(t247_id: str, body: dict = Body(...)):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id))
@@ -3527,11 +3659,11 @@ async def setup_milestones(t247_id: str, body: dict = Body(...)):
     return {"status": "ok", "count": len(t["milestones"])}
 
 @app.post("/milestones/{t247_id}/setup")
-async def setup_milestones_alias(t247_id: str, body: dict = Body(default={})):
-    return await setup_milestones(t247_id, {"milestones": body.get("milestones", [])})
+def setup_milestones_alias(t247_id: str, body: dict = Body(default={})):
+    return setup_milestones(t247_id, {"milestones": body.get("milestones", [])})
 
 @app.patch("/post-award/{t247_id}/milestones/{mid}")
-async def update_milestone(t247_id: str, mid: str, body: dict = Body(...)):
+def update_milestone(t247_id: str, mid: str, body: dict = Body(...)):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id))
@@ -3547,11 +3679,11 @@ async def update_milestone(t247_id: str, mid: str, body: dict = Body(...)):
     return {"status": "ok"}
 
 @app.post("/milestones/{t247_id}/{mid}/done")
-async def mark_milestone_done_alias(t247_id: str, mid: str):
-    return await update_milestone(t247_id, mid, {"status": "Done"})
+def mark_milestone_done_alias(t247_id: str, mid: str):
+    return update_milestone(t247_id, mid, {"status": "Done"})
 
 @app.post("/post-award/{t247_id}/invoice")
-async def add_invoice(t247_id: str, body: dict = Body(...)):
+def add_invoice(t247_id: str, body: dict = Body(...)):
     with db_lock:
         db = load_db()
         t = db["tenders"].get(str(t247_id))
@@ -3574,11 +3706,11 @@ async def add_invoice(t247_id: str, body: dict = Body(...)):
     return {"status": "ok", "invoice": inv}
 
 @app.post("/tender/{t247_id}/invoice")
-async def add_invoice_alias(t247_id: str, body: dict = Body(...)):
-    return await add_invoice(t247_id, body)
+def add_invoice_alias(t247_id: str, body: dict = Body(...)):
+    return add_invoice(t247_id, body)
 
 @app.post("/post-award/{t247_id}/{doc_type}")
-async def post_award_doc(t247_id: str, doc_type: str, body: dict = Body(...)):
+def post_award_doc(t247_id: str, doc_type: str, body: dict = Body(...)):
     """Generic post-award doc save (amc, extension, etc.)"""
     with db_lock:
         db = load_db()
@@ -3592,10 +3724,10 @@ async def post_award_doc(t247_id: str, doc_type: str, body: dict = Body(...)):
     return {"status": "ok", "type": doc_type}
 
 @app.post("/tender/{t247_id}/letter/{doc_type}")
-async def post_award_doc_alias(t247_id: str, doc_type: str, body: dict = Body(default={})):
+def post_award_doc_alias(t247_id: str, doc_type: str, body: dict = Body(default={})):
     if not body:
         body = {"generated_at": datetime.now().isoformat()}
-    return await post_award_doc(t247_id, doc_type, body)
+    return post_award_doc(t247_id, doc_type, body)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -3625,7 +3757,7 @@ def _locate_tender_docx(t247_id: str) -> Path:
 
 
 @app.get("/tender/{t247_id}/doc-html")
-async def tender_doc_html(t247_id: str):
+def tender_doc_html(t247_id: str):
     """Render current report docx as HTML for in-browser preview."""
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
@@ -3637,7 +3769,7 @@ async def tender_doc_html(t247_id: str):
 
 
 @app.post("/tender/{t247_id}/ai-edit")
-async def tender_ai_edit(t247_id: str, body: dict = Body(...)):
+def tender_ai_edit(t247_id: str, body: dict = Body(...)):
     """Apply chatbot instruction to current doc HTML. Returns edited HTML (not saved)."""
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
@@ -3655,7 +3787,7 @@ async def tender_ai_edit(t247_id: str, body: dict = Body(...)):
 
 
 @app.post("/tender/{t247_id}/doc-save")
-async def tender_doc_save(t247_id: str, body: dict = Body(...)):
+def tender_doc_save(t247_id: str, body: dict = Body(...)):
     """Save HTML back to docx. Creates a version snapshot first."""
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
@@ -3681,7 +3813,7 @@ async def tender_doc_save(t247_id: str, body: dict = Body(...)):
 
 
 @app.get("/tender/{t247_id}/analysis-doc-download")
-async def tender_doc_download_local(t247_id: str):
+def tender_doc_download_local(t247_id: str):
     """Download analysis report — regenerates from saved tender data if file not on disk."""
     try:
         docx_path = _locate_tender_docx(t247_id)
@@ -3709,7 +3841,7 @@ async def tender_doc_download_local(t247_id: str):
 
 
 @app.get("/tender/{t247_id}/doc-versions")
-async def tender_doc_versions(t247_id: str):
+def tender_doc_versions(t247_id: str):
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
     docx_path = _locate_tender_docx(t247_id)
@@ -3718,7 +3850,7 @@ async def tender_doc_versions(t247_id: str):
 
 
 @app.post("/tender/{t247_id}/doc-restore/{version_id}")
-async def tender_doc_restore(t247_id: str, version_id: str):
+def tender_doc_restore(t247_id: str, version_id: str):
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
     docx_path = _locate_tender_docx(t247_id)
@@ -3729,7 +3861,7 @@ async def tender_doc_restore(t247_id: str, version_id: str):
 
 
 @app.get("/tender/{t247_id}/risk-score")
-async def tender_risk_score(t247_id: str):
+def tender_risk_score(t247_id: str):
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
     tender = get_tender(t247_id)
@@ -3739,7 +3871,7 @@ async def tender_risk_score(t247_id: str):
 
 
 @app.get("/tender/{t247_id}/compliance-matrix")
-async def tender_compliance_matrix(t247_id: str):
+def tender_compliance_matrix(t247_id: str):
     if not DOC_EDITOR_AVAILABLE:
         raise HTTPException(500, "doc_editor not available")
     tender = get_tender(t247_id)
@@ -3754,7 +3886,7 @@ async def tender_compliance_matrix(t247_id: str):
 
 
 @app.get("/platform/api-pool-stats")
-async def api_pool_stats():
+def api_pool_stats():
     """Observability for key-pool + analyst slots."""
     if not API_POOL_AVAILABLE:
         return {"status": "unavailable"}
@@ -3770,7 +3902,7 @@ async def api_pool_stats():
 
 
 @app.get("/platform/analyst-capacity")
-async def analyst_capacity():
+def analyst_capacity():
     """Quick sanity check — how many analysts can run today?"""
     if not API_POOL_AVAILABLE:
         return {"status": "unavailable", "hint": "core.api_pool import failed"}
@@ -3795,43 +3927,43 @@ async def analyst_capacity():
 # ── URL compatibility aliases ────────────────────────────────────────────────
 
 @app.post("/merge-pdf/{t247_id}")
-async def merge_pdf_url_alias(t247_id: str):
+def merge_pdf_url_alias(t247_id: str):
     """Frontend calls /merge-pdf/{id} — route to /tender/{id}/merge-pdf"""
-    return await merge_submission_pdf(t247_id)
+    return merge_submission_pdf(t247_id)
 
 @app.get("/risk-scan/{t247_id}")
-async def risk_scan_url_alias(t247_id: str):
+def risk_scan_url_alias(t247_id: str):
     """Frontend calls /risk-scan/{id} — route to /tender/{id}/risk-score"""
-    return await tender_risk_score(t247_id)
+    return tender_risk_score(t247_id)
 
 @app.post("/setup-milestones/{t247_id}")
-async def setup_milestones_url_alias(t247_id: str, body: dict = Body(default={})):
+def setup_milestones_url_alias(t247_id: str, body: dict = Body(default={})):
     """Frontend calls /setup-milestones/{id} — route to /milestones/{id}/setup"""
-    return await setup_milestones_alias(t247_id, body)
+    return setup_milestones_alias(t247_id, body)
 
 @app.post("/restore-tender/{t247_id}")
-async def restore_tender_url_alias(t247_id: str):
+def restore_tender_url_alias(t247_id: str):
     """Frontend calls /restore-tender/{id} — route to /tender/{id}/restore"""
-    return await restore_tender(t247_id)
+    return restore_tender(t247_id)
 
 @app.post("/generate-letter/{doc_type}")
-async def generate_letter_url_alias(doc_type: str, t247_id: str = ""):
+def generate_letter_url_alias(doc_type: str, t247_id: str = ""):
     """Frontend calls /generate-letter/{type}?t247_id={id} — route to /tender/{id}/letter/{type}"""
     if not t247_id:
         raise HTTPException(400, "t247_id required")
     body = {"generated_at": datetime.now().isoformat()}
-    return await post_award_doc(t247_id, doc_type, body)
+    return post_award_doc(t247_id, doc_type, body)
 
 @app.post("/generate-invoice")
-async def generate_invoice_wrapper(body: dict = Body(...)):
+def generate_invoice_wrapper(body: dict = Body(...)):
     """Frontend calls /generate-invoice with {t247_id, description, amount} in body"""
     t247_id = body.get("t247_id", "")
     if not t247_id:
         raise HTTPException(400, "t247_id required")
-    return await add_invoice(t247_id, body)
+    return add_invoice(t247_id, body)
 
 @app.get("/boq-search")
-async def boq_search(q: str = ""):
+def boq_search(q: str = ""):
     """Search BOQ items across all tenders by keyword"""
     q_lower = q.lower().strip()
     if len(q_lower) < 2:
@@ -3864,7 +3996,7 @@ async def boq_search(q: str = ""):
 
 # ══ FULL ANALYTICS ═══════════════════════════════════════════════════════════
 @app.get("/analytics/full")
-async def get_full_analytics():
+def get_full_analytics():
     """Comprehensive analytics: sector, state, value range, monthly trend, win rate."""
     from collections import defaultdict, Counter
     db = load_db()
@@ -3963,7 +4095,7 @@ async def get_full_analytics():
 
 # ══ COMPLIANCE ALERTS ════════════════════════════════════════════════════════
 @app.get("/compliance/alerts")
-async def get_compliance_alerts():
+def get_compliance_alerts():
     """All cert / POA / doc expiry alerts from profile."""
     try:
         profile = json.loads(Path(PROFILE_PATH).read_text(encoding="utf-8"))
@@ -4038,20 +4170,23 @@ async def get_compliance_alerts():
 CONSORTIUM_FILE = OUTPUT_DIR / "consortium.json"
 
 def _load_consortium() -> dict:
+    __import__("persist").restore(CONSORTIUM_FILE)
     if CONSORTIUM_FILE.exists():
         try: return json.loads(CONSORTIUM_FILE.read_text(encoding="utf-8"))
         except Exception: pass
     return {"partners": [], "jvs": []}
 
 def _save_consortium(data: dict):
+    import persist
     CONSORTIUM_FILE.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+    persist.backup(CONSORTIUM_FILE)
 
 @app.get("/consortium")
-async def get_consortium():
+def get_consortium():
     return _load_consortium()
 
 @app.post("/consortium/partner")
-async def add_consortium_partner(data: dict = Body(...)):
+def add_consortium_partner(data: dict = Body(...)):
     c = _load_consortium()
     p = {"id": str(uuid.uuid4())[:8], "name": data.get("name",""), "type": data.get("type","Associate"),
          "pan": data.get("pan",""), "gstin": data.get("gstin",""), "turnover_cr": data.get("turnover_cr",0),
@@ -4064,7 +4199,7 @@ async def add_consortium_partner(data: dict = Body(...)):
     return {"status": "added", "partner": p}
 
 @app.put("/consortium/partner/{pid}")
-async def update_consortium_partner(pid: str, data: dict = Body(...)):
+def update_consortium_partner(pid: str, data: dict = Body(...)):
     c = _load_consortium()
     for p in c["partners"]:
         if p.get("id") == pid:
@@ -4074,14 +4209,14 @@ async def update_consortium_partner(pid: str, data: dict = Body(...)):
     return {"status": "updated"}
 
 @app.delete("/consortium/partner/{pid}")
-async def delete_consortium_partner(pid: str):
+def delete_consortium_partner(pid: str):
     c = _load_consortium()
     c["partners"] = [p for p in c["partners"] if p.get("id") != pid]
     _save_consortium(c)
     return {"status": "deleted"}
 
 @app.post("/consortium/jv")
-async def create_jv(data: dict = Body(...)):
+def create_jv(data: dict = Body(...)):
     c = _load_consortium()
     jv = {"id": str(uuid.uuid4())[:8], "tender_id": data.get("tender_id",""),
           "jv_name": data.get("jv_name",""), "lead_firm": data.get("lead_firm","Nascent Info Technologies Pvt. Ltd."),
@@ -4093,7 +4228,7 @@ async def create_jv(data: dict = Body(...)):
     return {"status": "created", "jv": jv}
 
 @app.delete("/consortium/jv/{jvid}")
-async def delete_jv(jvid: str):
+def delete_jv(jvid: str):
     c = _load_consortium()
     c["jvs"] = [j for j in c["jvs"] if j.get("id") != jvid]
     _save_consortium(c)
@@ -4101,7 +4236,7 @@ async def delete_jv(jvid: str):
 
 # ══ PORTAL LINKS ═════════════════════════════════════════════════════════════
 @app.get("/portals")
-async def get_portal_links():
+def get_portal_links():
     """All Indian procurement portals with metadata."""
     return {"portals": [
         {"name":"GeM — Government eMarketplace","url":"https://gem.gov.in","type":"Central","tag":"PRIMARY","desc":"Central Govt marketplace — Bids, Custom Bids, Reverse Auction","icon":"🏛"},
@@ -4128,12 +4263,12 @@ async def get_portal_links():
 
 # ══ TENDER ACTIVITY LOG ═══════════════════════════════════════════════════════
 @app.get("/tender/{t247_id}/activity")
-async def get_activity_log(t247_id: str):
+def get_activity_log(t247_id: str):
     t = get_tender(t247_id)
     return {"log": t.get("activity_log", []), "t247_id": t247_id}
 
 @app.post("/tender/{t247_id}/activity")
-async def add_activity(t247_id: str, data: dict = Body(...)):
+def add_activity(t247_id: str, data: dict = Body(...)):
     db = load_db()
     t = db.get("tenders", {}).get(t247_id)
     if not t: raise HTTPException(404, "Tender not found")
@@ -4148,7 +4283,7 @@ async def add_activity(t247_id: str, data: dict = Body(...)):
 
 # ══ GEM MODULE ═══════════════════════════════════════════════════════════════
 @app.get("/gem/tenders")
-async def get_gem_tenders():
+def get_gem_tenders():
     db = load_db()
     gem = [t for t in db.get("tenders", {}).values() if t.get("is_gem")]
     bid_count = sum(1 for t in gem if t.get("verdict","").upper() in ("BID","CONDITIONAL"))
@@ -4157,7 +4292,7 @@ async def get_gem_tenders():
 
 # ══ FINANCIAL PIPELINE ═══════════════════════════════════════════════════════
 @app.get("/analytics/financial-pipeline")
-async def get_financial_pipeline():
+def get_financial_pipeline():
     db = load_db()
     tenders = list(db.get("tenders", {}).values())
     def _grp(lst): return {"count": len(lst), "value_cr": round(sum(float(t.get("estimated_cost_cr",0) or 0) for t in lst),2)}
@@ -4177,7 +4312,7 @@ async def get_financial_pipeline():
 
 # ══ COMPETITOR INTELLIGENCE ═══════════════════════════════════════════════════
 @app.get("/analytics/competitors")
-async def get_competitor_intel():
+def get_competitor_intel():
     from collections import Counter, defaultdict
     db = load_db()
     tenders = list(db.get("tenders", {}).values())
@@ -4198,18 +4333,18 @@ async def get_competitor_intel():
 
 # ══ SECTOR & STATE ANALYTICS ══════════════════════════════════════════════════
 @app.get("/analytics/sector")
-async def get_sector_analytics():
-    r = await get_full_analytics()
+def get_sector_analytics():
+    r = get_full_analytics()
     return {"sector_breakdown": r["sector_breakdown"], "verdict_distribution": r["verdict_distribution"]}
 
 @app.get("/analytics/state")
-async def get_state_analytics():
-    r = await get_full_analytics()
+def get_state_analytics():
+    r = get_full_analytics()
     return {"state_distribution": r["state_distribution"]}
 
 # ══ MULTI-PORTAL STATUS ═══════════════════════════════════════════════════════
 @app.get("/portals/sync-status")
-async def get_portal_sync_status():
+def get_portal_sync_status():
     """Status of all portal integrations."""
     cfg = load_config()
     return {
@@ -4224,7 +4359,7 @@ async def get_portal_sync_status():
 
 # ══ CORRIGENDUM SCAN ══════════════════════════════════════════════════════════
 @app.get("/corrigendum/scan")
-async def corrigendum_scan():
+def corrigendum_scan():
     """All tenders flagged with corrigendum."""
     db = load_db()
     tenders = list(db.get("tenders", {}).values())
@@ -4237,37 +4372,40 @@ async def corrigendum_scan():
 WATCHLIST_FILE = OUTPUT_DIR / "watchlist.json"
 
 def _load_watchlist() -> list:
+    __import__("persist").restore(WATCHLIST_FILE)
     if WATCHLIST_FILE.exists():
         try: return json.loads(WATCHLIST_FILE.read_text(encoding="utf-8"))
         except Exception: pass
     return []
 
 @app.get("/watchlist")
-async def get_watchlist():
+def get_watchlist():
     ids = _load_watchlist()
     db = load_db()
     tenders = [db["tenders"][i] for i in ids if i in db.get("tenders",{})]
     return {"watchlist": tenders, "ids": ids}
 
 @app.post("/watchlist/add")
-async def add_to_watchlist(data: dict = Body(...)):
+def add_to_watchlist(data: dict = Body(...)):
     tid = str(data.get("t247_id","")).strip()
     if not tid: raise HTTPException(400, "t247_id required")
     ids = _load_watchlist()
     if tid not in ids: ids.append(tid)
     WATCHLIST_FILE.write_text(json.dumps(ids), encoding="utf-8")
+    __import__("persist").backup(WATCHLIST_FILE)
     return {"status": "added", "total": len(ids)}
 
 @app.post("/watchlist/remove")
-async def remove_from_watchlist(data: dict = Body(...)):
+def remove_from_watchlist(data: dict = Body(...)):
     tid = str(data.get("t247_id","")).strip()
     ids = [i for i in _load_watchlist() if i != tid]
     WATCHLIST_FILE.write_text(json.dumps(ids), encoding="utf-8")
+    __import__("persist").backup(WATCHLIST_FILE)
     return {"status": "removed", "total": len(ids)}
 
 # ══ DASHBOARD SUMMARY (enhanced) ══════════════════════════════════════════════
 @app.get("/dashboard/summary")
-async def get_dashboard_summary():
+def get_dashboard_summary():
     """One-call comprehensive summary for dashboard."""
     db = load_db()
     tenders = list(db.get("tenders", {}).values())
@@ -4287,7 +4425,7 @@ async def get_dashboard_summary():
     # compliance check
     comp_alerts = 0
     try:
-        comp_data = await get_compliance_alerts()
+        comp_data = get_compliance_alerts()
         comp_alerts = comp_data.get("critical", 0) + comp_data.get("warnings", 0)
     except Exception: pass
 

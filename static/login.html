@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · TenderIQ</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body class="login-body">
+<form class="login-card" id="f" autocomplete="on">
+  <img src="/assets/logo.png" alt="" class="login-logo" onerror="this.remove()">
+  <h1>TenderIQ</h1>
+  <p class="muted">Nascent bid team · sign in to continue</p>
+  <label>Your name<input name="name" id="name" required maxlength="40" autocomplete="name" placeholder="e.g. Parthav"></label>
+  <label id="pwrow">Team password<input name="password" id="pw" type="password" autocomplete="current-password"></label>
+  <button class="btn primary wide" type="submit" id="go">Sign in</button>
+  <p class="err" id="err" role="alert"></p>
+  <p class="muted small">Your name is shown on the activity log next to what you do.</p>
+</form>
+<script>
+const f = document.getElementById('f'), err = document.getElementById('err');
+try { document.getElementById('name').value = localStorage.getItem('tiq_name') || ''; } catch (e) {}
+fetch('/api/v2/me').then(r => r.json()).then(d => {
+  if (d.login_required === false) document.getElementById('pwrow').style.display = 'none';
+}).catch(() => {});
+f.addEventListener('submit', async (e) => {
+  e.preventDefault(); err.textContent = '';
+  const name = document.getElementById('name').value.trim(), password = document.getElementById('pw').value;
+  const b = document.getElementById('go'); b.disabled = true; b.textContent = 'Signing in…';
+  try {
+    const r = await fetch('/api/v2/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({name, password})});
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || 'Sign-in failed');
+    try { localStorage.setItem('tiq_name', name); } catch (e) {}
+    const next = new URLSearchParams(location.search).get('next') || '/';
+    location.href = next.startsWith('/') && !next.startsWith('//') ? next : '/';
+  } catch (ex) { err.textContent = ex.message; b.disabled = false; b.textContent = 'Sign in'; }
+});
+</script>
+</body>
+</html>

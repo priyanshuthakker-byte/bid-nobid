@@ -34,9 +34,9 @@ MAX_GROQ_INPUT_CHARS = 18_000
 MAX_OUTPUT_TOKENS = 8192
 
 _DEFAULT_MODELS = [
-    "gemini-flash-latest",       # alias — always points at the current Flash model
-    "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",          # stable GA Flash
+    "gemini-3.1-flash-lite",     # fast, separate capacity pool
+    "gemini-flash-latest",       # alias — often overloaded (503 "high demand"), so tried later
     "gemini-flash-lite-latest",
 ]
 GEMINI_MODELS: List[str] = [m.strip() for m in os.environ.get("GEMINI_MODELS", "").split(",") if m.strip()] or _DEFAULT_MODELS
@@ -79,8 +79,19 @@ def _mark_key_cooling(api_key: str):
 # ─────────────────────────────────────────
 # CONFIG
 # ─────────────────────────────────────────
+_config_restore_tried = False
+
+
 def load_config() -> Dict:
     cfg: Dict = {}
+    global _config_restore_tried
+    if not CONFIG_PATH.exists() and not _config_restore_tried:
+        _config_restore_tried = True   # one Drive lookup per process, not one per call
+        try:
+            import persist
+            persist.restore(CONFIG_PATH)
+        except Exception:
+            pass
     if CONFIG_PATH.exists():
         try:
             cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -99,6 +110,11 @@ def load_config() -> Dict:
 
 def save_config(config: Dict):
     CONFIG_PATH.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    try:
+        import persist
+        persist.backup(CONFIG_PATH)   # survives Render restarts
+    except Exception:
+        pass
 
 
 def get_api_key() -> str:
@@ -127,7 +143,7 @@ class AllModelsFailed(Exception):
         self.all_429 = all_429
 
 
-def call_gemini(prompt: str, api_key: str, json_mode: bool = True, max_tokens: int = MAX_OUTPUT_TOKENS) -> str:
+def call_gemini(prompt: str, api_key: str, json_mode: bool = True, max_tokens: int = MAX_OUTPUT_TOKENS, timeout: int = 180) -> str:
     """Try each model in order; raise AllModelsFailed if none answers."""
     last_error, codes = None, []
     for model in GEMINI_MODELS:
@@ -140,7 +156,7 @@ def call_gemini(prompt: str, api_key: str, json_mode: bool = True, max_tokens: i
         req = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
             parts = result["candidates"][0]["content"]["parts"]
             text = "".join(p.get("text", "") for p in parts)
