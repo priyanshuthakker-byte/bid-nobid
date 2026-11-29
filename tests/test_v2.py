@@ -218,3 +218,36 @@ class ScreeningReviewFixTests(unittest.TestCase):
             self.assertEqual(screening.screen({"brief": "GIS based mobile app for asset survey", "estimated_cost_cr": 2})["tier"], "JV")
         finally:
             experience.company.projects = orig
+
+
+class RealImportTests(unittest.TestCase):
+    def test_header_prebid_merge(self):
+        """Tender247-style sheet with a title row: header found, pre-bid read, second import updates instead of adding."""
+        import io, time
+        import openpyxl
+        os.environ.pop("TEAM_PASSWORD", None)
+        from fastapi.testclient import TestClient
+        import main
+        wb = openpyxl.Workbook(); ws = wb.active; ws.title = "Non-GeM Tenders"
+        ws.append(["Tender247 export"])
+        ws.append(["SR. NO.", "T247 ID", "REFERENCE NO", "TENDER BRIEF", "ESTIMATED COST", "Deadline", "Pre bid Meeting Date",
+                   "LOCATION", "Organization", "Document fees", "EMD", "MSME Exemption"])
+        ws.append([1, "RIT-1", "R/1", "Design, development and implementation of web GIS portal", 20000000, "31-12-2099", "15-12-2099",
+                   "Ahmedabad, Gujarat, India", "AMC", "5900", 400000, "Yes"])
+        b = io.BytesIO(); wb.save(b)
+        c = TestClient(main.app)
+        try:
+            for n in (1, 2):
+                j = c.post("/api/v2/import", files={"file": ("t.xlsx", b.getvalue())}).json()
+                for _ in range(40):
+                    s = c.get("/analyse-status/" + j["job_id"]).json()
+                    if s.get("status") in ("done", "error"):
+                        break
+                    time.sleep(0.2)
+                self.assertEqual(s.get("status"), "done", str(s)[:500])
+                self.assertEqual((s["result"]["added"], s["result"]["updated"]), (1, 0) if n == 1 else (0, 1))
+            t = main.load_db()["tenders"]["RIT-1"]
+            self.assertEqual(t["prebid_meeting"], "15-12-2099")
+            self.assertEqual(t["screen"]["tier"], "Solo")
+        finally:
+            db = main.load_db(); db["tenders"].pop("RIT-1", None); main.save_db(db)

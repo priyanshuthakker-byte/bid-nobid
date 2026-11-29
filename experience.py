@@ -35,11 +35,12 @@ DOMAINS = {
     "mobile": ["mobile app", "mobile application", "mobile-based application", "android", "ios", "mobile gis"],
     "egov": ["e-governance", "egovernance", "egov", "e-gov", "software development", "application development",
              "software solution", "it solution", "it project", "system integrat", "ict"],
-    "smart_city": ["smart city", "iccc", "command and control"],
+    "smart_city": ["iccc", "command and control", "command & control", "smart city solution", "smart city platform",
+                   "integrated command", "smart city management system", "smart city ict"],
     "tourism": ["tourism", "heritage", "pilgrim", "yatradham"],
     "social_media": ["social media", "digital marketing", "digital & social", "media buying", "paid promotion", "campaign"],
     "datacenter": ["data center", "data centre", "hosting", "disaster recovery", "cloud", "server"],
-    "master_plan": ["master plan", "development plan", "town planning", "gis based development plan"],
+    "master_plan": ["master plan", "master planning", "development plan", "town planning", "gis based development plan"],
 }
 
 # software-type domains are usually accepted for each other when a tender says "IT / software / eGovernance project"
@@ -63,7 +64,7 @@ def _kw(k: str):
     """Whole-word pattern for a keyword ('ict' must not match 'district', 'server' not 'observer')."""
     if k not in _RX:
         w = k.strip()
-        tail = "" if w.endswith(_STEMS) else r"(?![a-z0-9])"
+        tail = "" if w.endswith(_STEMS) else r"(?:s|es)?(?![a-z0-9])"     # plural allowed: "master plans"
         _RX[k] = re.compile(r"(?<![a-z0-9])" + re.escape(w) + tail)
     return _RX[k]
 

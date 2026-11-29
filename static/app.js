@@ -65,6 +65,54 @@ function tenderRows(items, cols = 'full') {
 }
 function wireRows(el) { $$('tr.click[data-id], .click[data-id]', el).forEach((tr) => tr.addEventListener('click', () => go('#/t/' + encodeURIComponent(tr.dataset.id)))); }
 
+// ── every list: click a column to sort (again to reverse) + a filter box ───────
+function cellKey(td) {
+  const raw = (td.dataset.sort ?? td.innerText ?? '').trim();
+  const t = raw.toLowerCase();
+  if (t === 'today') return 0;
+  let m = t.match(/^closed (\d+)d/); if (m) return -Number(m[1]);
+  m = t.match(/^(-?\d+) days?/); if (m) return Number(m[1]);
+  m = raw.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/); if (m) return Number(m[3] + m[2].padStart(2, '0') + m[1].padStart(2, '0'));
+  const n = raw.replace(/[₹,\s]|cr\b|lakh/gi, '');
+  if (n !== '' && !isNaN(Number(n))) return Number(n);
+  return t;
+}
+function enhanceTables(root) {
+  $$('table', root).forEach((tb) => {
+    if (tb.dataset.enh || tb.classList.contains('tt') || !tb.tBodies[0] || tb.tBodies[0].rows.length < 2) return;
+    tb.dataset.enh = '1';
+    const body = tb.tBodies[0];
+    $$('thead th', tb).forEach((th, ci) => {
+      if (!th.textContent.trim() || th.querySelector('input')) return;
+      th.classList.add('sortable');
+      th.title = 'Click to sort · click again to reverse';
+      th.addEventListener('click', () => {
+        const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
+        $$('thead th', tb).forEach((x) => { x.dataset.dir = ''; x.classList.remove('on'); x.textContent = x.textContent.replace(/ [▲▼]$/, ''); });
+        th.dataset.dir = dir; th.classList.add('on'); th.textContent += dir === 'asc' ? ' ▲' : ' ▼';
+        const rows = [...body.rows].sort((a, b) => {
+          const x = cellKey(a.cells[ci] || {}), y = cellKey(b.cells[ci] || {});
+          const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), 'en', {numeric: true});
+          return dir === 'asc' ? r : -r;
+        });
+        rows.forEach((r) => body.appendChild(r));
+      });
+    });
+    if (body.rows.length >= 6) {
+      const box = document.createElement('div');
+      box.className = 'tfilter';
+      box.innerHTML = `<input type="search" placeholder="Filter this list…" aria-label="Filter this list"> <span class="muted small"></span>`;
+      const inp = $('input', box), cnt = $('span', box);
+      inp.addEventListener('input', () => {
+        const words = inp.value.toLowerCase().split(/\s+/).filter(Boolean); let n = 0;
+        [...body.rows].forEach((r) => { const show = words.every((w) => r.innerText.toLowerCase().includes(w)); r.style.display = show ? '' : 'none'; n += show; });
+        cnt.textContent = words.length ? `${n} of ${body.rows.length}` : '';
+      });
+      tb.parentNode.insertBefore(box, tb);
+    }
+  });
+}
+
 // ── jobs (analysis + skills) ──────────────────────────────────────────────────
 async function poll(url, onTick) {
   for (let i = 0; i < 400; i++) {
@@ -152,46 +200,38 @@ function openAnalyse(tid = '') {
 
 function openImport() {
   const m = modal(`
-    <h2>Import tender list (Excel)</h2>
-    <p class="muted small">A Tender247 export or any sheet with tender no., name, authority, value and due date. Existing tenders are updated, new ones are added and screened.</p>
-    <input type="file" id="xf" accept=".xlsx,.xls">
+    <h2>Import Tender247 list (Excel)</h2>
+    <p class="muted small">Use the Excel you download from Tender247 (GeM + Non-GeM sheets). Tenders already in the app are updated, new ones are added — nothing is duplicated, and verdicts you set by hand or by analysis are kept. Every tender is screened on import (no AI tokens).</p>
+    <div class="drop" id="xdrop">Drop the Excel here or click to choose<input type="file" id="xf" accept=".xlsx,.xls,.xlsm" hidden></div>
+    <div id="xname" class="small muted" style="margin:6px 0"></div>
     <div id="xres" style="margin-top:10px"></div>
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Close</button><button class="btn primary" id="xgo">Import</button></div>`);
+  let file = null;
+  const drop = $('#xdrop', m.el), inp = $('#xf', m.el);
+  const pick = (f) => { file = f; $('#xname', m.el).textContent = f ? `${f.name} · ${(f.size / 1048576).toFixed(1)} MB` : ''; };
+  drop.addEventListener('click', () => inp.click());
+  inp.addEventListener('change', () => pick(inp.files[0]));
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); });
   $('#xgo', m.el).addEventListener('click', async () => {
-    const f = $('#xf', m.el).files[0];
-    if (!f) return toast('Choose an Excel file', true);
-    const b = $('#xgo', m.el); b.disabled = true; b.textContent = 'Importing…';
+    if (!file) return toast('Choose the Tender247 Excel first', true);
+    const b = $('#xgo', m.el); b.disabled = true;
+    const box = jobBox($('#xres', m.el), 'Importing ' + file.name);
     try {
-      const fd = new FormData(); fd.append('file', f);
-      const r = await api('/import-excel', {method: 'POST', body: fd});
-      $('#xres', m.el).innerHTML = `<div class="alert info">Imported ${h(r.total)} rows · ${h(r.added)} new · ${h(r.updated)} updated</div>`;
+      const fd = new FormData(); fd.append('file', file);
+      const s = await api('/api/v2/import', {method: 'POST', body: fd});
+      const j = await poll('/analyse-status/' + s.job_id, (x) => { box.tick(x.progress); if (x.pct) $('.bar i', m.el).style.width = x.pct + '%'; });
+      if (j.status === 'error') { b.disabled = false; return box.fail(j.error || 'Import failed'); }
+      const r = j.result, T = r.tiers || {};
+      $('#xres', m.el).innerHTML = `<div class="alert info"><b>${r.total} tenders read</b> — ${r.added} new, ${r.updated} updated.<br>
+        Screening: <b>${T.Solo || 0} Solo</b> · ${T.JV || 0} JV / Conditional · ${T.Review || 0} to review · ${T.Exclude || 0} excluded.</div>
+        <div class="row"><button class="btn primary" id="x-sl">Open short list</button><button class="btn" id="x-all">All tenders</button></div>`;
+      $('#x-sl', m.el).addEventListener('click', () => { m.close(); location.hash === '#/today' ? route() : go('#/today'); });
+      $('#x-all', m.el).addEventListener('click', () => { m.close(); go('#/tenders'); });
+      route();
       b.textContent = 'Done';
-      // ── Assistant ─────────────────────────────────────────────────────────────────
-(function assistant() {
-  const box = $('#ask'), fab = $('#ask-fab'), log = $('#ask-log');
-  const md = (t) => h(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
-  fab.addEventListener('click', () => {
-    box.hidden = false; fab.hidden = true; $('#ask-in').focus();
-    api('/api/mode').then((m) => { $('#ask-mode').textContent = m.offline_mode ? '· quick answers (no AI key)' : '· AI'; }).catch(() => {});
-  });
-  $('#ask-x').addEventListener('click', () => { box.hidden = true; fab.hidden = false; });
-  $('#ask-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const q = $('#ask-in').value.trim(); if (!q) return;
-    $('#ask-in').value = '';
-    log.insertAdjacentHTML('beforeend', `<div class="me">${h(q)}</div><div class="ai muted">…</div>`);
-    const out = log.lastElementChild; log.scrollTop = log.scrollHeight;
-    try {
-      const r = await api('/chat', {method: 'POST', json: {message: q}});
-      out.classList.remove('muted');
-      out.innerHTML = md(r.response || r.reply || 'No answer.') + (r.action_result ? `<div class="tsub">✓ ${h(r.action_result)}</div>` : '');
-    } catch (x) { out.textContent = 'Error: ' + x.message; }
-    log.scrollTop = log.scrollHeight;
-  });
-})();
-
-route();
-    } catch (e) { $('#xres', m.el).innerHTML = `<div class="alert bad">${h(e.message)}</div>`; b.disabled = false; b.textContent = 'Import'; }
+    } catch (e) { box.fail(e.message); b.disabled = false; }
   });
 }
 
@@ -202,7 +242,7 @@ async function viewToday() {
   const tierChip = (t) => `<span class="chip ${t === 'Solo' ? 'v-BID' : 'v-CONDITIONAL'}">${t === 'Solo' ? 'SOLO' : 'JV / COND.'}</span>`;
   const slHtml = `<div class="card flush" style="margin-bottom:16px"><div class="card-head" style="padding:14px 16px 0"><h2>Short list — ${sl.total} worth bidding${sl.new ? ` · <span style="color:var(--bid)">${sl.new} new</span>` : ''}</h2>
       <div class="row"><a class="btn sm" href="/api/v2/shortlist.xlsx">⬇ Excel</a><a class="btn sm" href="#/tenders?verdict=BID,CONDITIONAL">Open all</a></div></div>
-    ${sl.items.length ? `<table><thead><tr><th>Tender</th><th>Authority</th><th>Value</th><th>Due</th><th>Screening</th></tr></thead><tbody>${sl.items.slice(0, 10).map((r) => `
+    ${sl.items.length ? `<table><thead><tr><th>Tender</th><th>Authority</th><th>Value</th><th>Due</th><th>Screening</th></tr></thead><tbody>${sl.items.slice(0, 40).map((r) => `
       <tr class="click" data-id="${h(r.id)}"><td><div class="tname">${r.new ? '<span class="chip v-BID">NEW</span> ' : ''}${h(r.name)}</div><div class="tsub">${h(r.tender_no)} · T247 ${h(r.id)}</div></td>
       <td>${h(r.org)}<div class="tsub">${h(r.state)}</div></td><td class="nowrap">${cr(r.value_cr)}</td><td class="nowrap">${due(r.days_left)}</td>
       <td>${tierChip(r.tier)}<div class="tsub" style="max-width:360px">${h(r.why.slice(0, 160))}</div></td></tr>`).join('')}</tbody></table>`
@@ -286,11 +326,12 @@ async function viewTenders(params) {
       <button class="btn sm primary" id="b-apply">Apply</button><button class="btn sm" id="b-arch">Archive</button><button class="btn sm" id="b-none">Clear selection</button>
     </div>
     <div class="card flush">${d.items.length ? `<table class="tt"><thead><tr><th style="width:28px"><input type="checkbox" id="selall" aria-label="Select all"></th>
-        ${sortHead('name', 'Tender')}${sortHead('org', 'Authority')}${sortHead('value', 'Value')}${sortHead('deadline', 'Due')}${sortHead('verdict', 'Verdict')}${sortHead('status', 'Stage')}</tr></thead><tbody>${d.items.map((r) => `
+        ${sortHead('name', 'Tender')}${sortHead('org', 'Authority')}${sortHead('value', 'Value')}${sortHead('deadline', 'Due')}${sortHead('prebid', 'Pre-bid')}${sortHead('verdict', 'Verdict')}${sortHead('status', 'Stage')}</tr></thead><tbody>${d.items.map((r) => `
       <tr class="click" data-id="${h(r.id)}"><td><input type="checkbox" class="sel" value="${h(r.id)}" ${tsel.has(r.id) ? 'checked' : ''}></td>
         <td><div class="tname">${h(r.name)}</div><div class="tsub">${h(r.tender_no)}${r.tender_no ? ' · ' : ''}T247 ${h(r.id)}${r.gem ? ' · GeM' : ''}${r.assigned_to ? ' · 👤 ' + h(r.assigned_to) : ''}${r.analysed ? ' · analysed' : ''}</div></td>
         <td>${h(r.org)}<div class="tsub">${h(r.state)}</div></td><td class="nowrap">${cr(r.value_cr)}</td>
-        <td class="nowrap">${due(r.days_left)}<div class="tsub">${h(r.deadline)}</div></td><td>${vchip(r.verdict)}</td><td>${schip(r.status)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tender matches these filters.</div>'}
+        <td class="nowrap">${due(r.days_left)}<div class="tsub">${h(r.deadline)}</div></td>
+        <td class="nowrap">${r.prebid_date ? `${due(r.prebid_days)}<div class="tsub">${h(r.prebid_date)}</div>` : '<span class="muted">—</span>'}</td><td>${vchip(r.verdict)}</td><td>${schip(r.status)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No tender matches these filters.</div>'}
       <div class="pager"><span class="muted small">Page ${d.page} of ${d.pages}</span>
         <button class="btn sm" id="prev" ${d.page <= 1 ? 'disabled' : ''}>‹ Prev</button><button class="btn sm" id="next" ${d.page >= d.pages ? 'disabled' : ''}>Next ›</button></div></div>`;
   $$('.seg').forEach((sg) => $$('button', sg).forEach((b) => b.addEventListener('click', () => viewTenders({[sg.dataset.key]: sg.dataset.key === 'archived' ? Number(b.dataset.v) : b.dataset.v}))));
@@ -361,7 +402,8 @@ async function viewDashboard(params = {}) {
 // ── Calendar ──────────────────────────────────────────────────────────────────
 async function viewCalendar(params = {}) {
   const month = params.m || new Date().toISOString().slice(0, 7);
-  const d = await api('/api/v2/calendar?month=' + month);
+  const scope = params.s || 'short';
+  const d = await api('/api/v2/calendar?month=' + month + '&scope=' + scope);
   const [y, m] = month.split('-').map(Number);
   const first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate(), lead = (first.getDay() + 6) % 7;
   const shift = (n) => { const x = new Date(y, m - 1 + n, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}`; };
@@ -375,9 +417,11 @@ async function viewCalendar(params = {}) {
   }
   PAGE().innerHTML = `
     <div class="page-head"><div><h1>Calendar</h1><div class="muted">Bid due dates and pre-bid dates · <span class="cal-e due" style="display:inline">due</span> <span class="cal-e prebid" style="display:inline">pre-bid</span></div></div>
-      <div class="row"><button class="btn" data-m="${shift(-1)}">‹</button><b>${first.toLocaleDateString('en-IN', {month: 'long', year: 'numeric'})}</b><button class="btn" data-m="${shift(1)}">›</button></div></div>
+      <div class="row"><div class="seg">${[['short', 'Short list + working'], ['prebid', 'Pre-bid only'], ['all', 'All tenders']].map(([v, l]) => `<button data-sc="${v}" class="${scope === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <button class="btn" data-m="${shift(-1)}">‹</button><b>${first.toLocaleDateString('en-IN', {month: 'long', year: 'numeric'})}</b><button class="btn" data-m="${shift(1)}">›</button></div></div>
     <div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => `<div class="cal-h">${x}</div>`).join('')}${cells}</div>`;
-  $$('[data-m]').forEach((b) => b.addEventListener('click', () => go('#/calendar?m=' + b.dataset.m)));
+  $$('[data-m]').forEach((b) => b.addEventListener('click', () => go(`#/calendar?m=${b.dataset.m}&s=${scope}`)));
+  $$('[data-sc]').forEach((b) => b.addEventListener('click', () => go(`#/calendar?m=${month}&s=${b.dataset.sc}`)));
 }
 
 // ── Tender workspace ──────────────────────────────────────────────────────────
@@ -407,12 +451,18 @@ function wsOverview(el, tid, s, t, d) {
     ['EMD', t.emd], ['Tender fee', t.tender_fee || t.doc_fee], ['MSME exemption', t.msme_exemption || t.msme_exempt],
     ['Bid due', s.deadline], ['Pre-bid', s.prebid_date || t.prebid_meeting], ['Contract period', t.contract_period],
     ['Turnover asked', t.turnover_required], ['Experience asked', t.past_exp_required || t.experience_years], ['Evaluation', t.evaluation_method],
+    ['Pre-bid meeting', t.prebid_meeting], ['Bid opening', t.bid_opening_date], ['Bid validity', t.bid_validity], ['PBG %', t.pbg_percentage],
+    ['MSE / MII preference', [t.mse_preference, t.mii_preference].filter(Boolean).join(' / ')], ['Ministry / dept.', [t.ministry, t.department].filter(Boolean).join(' · ')],
     ['Source', t.source]].filter(([, v]) => v && v !== '-' && v !== '—');
   const ov = t.overall_verdict || {};
   el.innerHTML = `
     ${needText(d, tid)}
     <div class="grid g2">
-      <div class="card"><h2>Key facts</h2><dl class="kv">${kv.map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
+      <div class="card"><h2>Key facts</h2><dl class="kv">${kv.map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl>
+        ${t.eligibility || t.checklist || t.doc_required ? `<h3 style="margin-top:14px">As listed by Tender247 <span class="muted small">(${h(t.source || '')} · T247 ${h(s.id)})</span></h3>
+          ${t.eligibility ? `<details open><summary><b>Eligibility</b></summary><div class="srcbox">${h(t.eligibility)}</div></details>` : ''}
+          ${t.doc_required ? `<details><summary><b>Documents required from bidder</b></summary><div class="srcbox">${h(t.doc_required)}</div></details>` : ''}
+          ${t.checklist ? `<details><summary><b>Checklist</b></summary><div class="srcbox">${h(t.checklist)}</div></details>` : ''}` : ''}</div>
       <div class="card"><h2>Decision & stage</h2>
         <div class="grid g2">
           <label>Verdict<select id="ov-verdict">${VERDICTS.map((v) => `<option ${s.verdict === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -625,11 +675,15 @@ async function viewMoney(params = {}) {
 }
 
 // ── Tracker ───────────────────────────────────────────────────────────────────
+let trSort = 'due';
 async function viewTracker() {
   const d = await api('/api/v2/tracker');
+  const key = {due: (r) => (r.days_left ?? 9999), due_desc: (r) => -(r.days_left ?? -9999), value: (r) => -r.value_cr, name: (r) => r.name.toLowerCase(), org: (r) => r.org.toLowerCase()}[trSort];
+  d.columns.forEach((c) => c.items.sort((a, b) => (key(a) > key(b) ? 1 : key(a) < key(b) ? -1 : 0)));
   PAGE().innerHTML = `
     <div class="page-head"><div><h1>Tracker</h1><div class="muted">Tenders we are working on, by stage. Change a stage on the card or in the tender's Overview.</div></div>
-      <a class="btn" href="/skills/excel/bnb-tracker">⬇ BNB tracker (Excel)</a></div>
+      <div class="row"><label class="inline">Sort cards <select id="tr-sort">${[['due', 'Due date — soonest'], ['due_desc', 'Due date — latest'], ['value', 'Value — highest'], ['name', 'Name A–Z'], ['org', 'Authority A–Z']].map(([v, l]) => `<option value="${v}" ${trSort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <input id="tr-q" type="search" placeholder="Filter cards…" style="width:180px"><a class="btn" href="/skills/excel/bnb-tracker">⬇ BNB tracker (Excel)</a></div></div>
     <div class="board">${d.columns.map((c) => `<div class="col"><h3><span>${h(c.stage)}</span><span>${c.items.length}</span></h3>
       ${c.items.map((r) => `<div class="tcard" data-id="${h(r.id)}"><div class="tname">${h(r.name.slice(0, 110))}</div><div class="tsub">${h(r.org)}</div>
         <div class="row" style="margin-top:6px;justify-content:space-between">${vchip(r.verdict)}${due(r.days_left)}</div>
@@ -637,6 +691,8 @@ async function viewTracker() {
     </div>`).join('')}</div>
     ${d.columns.every((c) => !c.items.length) ? '<div class="alert info" style="margin-top:14px">No tender is in progress. Open a tender and set its stage to “Analysed” to start tracking it here.</div>' : ''}`;
   $$('.tcard').forEach((c) => c.addEventListener('click', (e) => { if (!e.target.closest('select')) go('#/t/' + encodeURIComponent(c.dataset.id)); }));
+  $('#tr-sort').addEventListener('change', (e) => { trSort = e.target.value; viewTracker(); });
+  $('#tr-q').addEventListener('input', (e) => { const w = e.target.value.toLowerCase(); $$('.tcard').forEach((c) => { c.style.display = c.innerText.toLowerCase().includes(w) ? '' : 'none'; }); });
   $$('select.mv').forEach((s) => s.addEventListener('change', async () => {
     await api('/api/v2/tender/' + encodeURIComponent(s.dataset.id), {method: 'POST', json: {status: s.value}});
     toast('Moved to ' + s.value); viewTracker();
@@ -688,6 +744,9 @@ async function viewCompany() {
       <div class="card"><div class="card-head"><h2>People</h2><button class="btn sm" data-edit="emp">✎ Edit</button></div><dl class="kv">${[['On rolls', emp.total_confirmed], ['As on', emp.as_on], ['GIS staff', emp.gis_staff], ['IT / development', emp.it_dev_staff], ['Degree (category 1)', emp.category_1_degree], ['Technical (category 1)', emp.category_1_technical]].filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
     </div>
     <div class="card" style="margin-top:14px" id="exp-card"></div>
+    ${(emp.roster || []).length ? `<div class="card flush" style="margin-top:14px"><div class="card-head" style="padding:14px 16px 0"><h2>Staff (${emp.roster.length}) <span class="muted small">— ${h(emp.roster_as_on || '')}</span></h2></div>
+      <table><thead><tr><th>Name</th><th>Designation</th><th>Group</th><th>Qualification</th><th>Joined</th></tr></thead><tbody>${emp.roster.map((x) => `<tr><td><b>${h(x.name)}</b></td><td>${h(x.designation)}</td><td>${h(x.group || '')}</td><td>${h(x.qualification)}</td><td data-sort="${h((x.doj || '').replace(/^(\w{3})-(\d{4})$/, (a, mo, y) => y + String(['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(mo.toLowerCase()) + 1).padStart(2, '0')))}">${h(x.doj)}</td></tr>`).join('')}</tbody></table>
+      ${(emp.left_nascent || []).length ? `<p class="muted small" style="padding:8px 16px">Left Nascent — never named or counted in bids: ${h(emp.left_nascent.join(', '))}</p>` : ''}</div>` : ''}
     <div class="card" style="margin-top:14px"><h2>Check an experience clause</h2>
       <p class="muted small">Paste the past-experience clause from any RFP — see at once which of our projects meet it and whether it is Met, Conditional or Not met.</p>
       <textarea id="xc-text" placeholder="e.g. The bidder should have completed at least 2 GIS projects of Rs 5 Cr each for Govt / ULB in the last 7 years"></textarea>
@@ -925,6 +984,7 @@ async function route() {
 }
 
 window.addEventListener('hashchange', () => { $('#modal-root').innerHTML = ''; route(); });
+new MutationObserver(() => enhanceTables(PAGE())).observe(document.getElementById('page'), {childList: true, subtree: true});
 $('#qform').addEventListener('submit', (e) => { e.preventDefault(); tstate.q = $('#q').value.trim(); if (location.hash.startsWith('#/tenders')) viewTenders({q: tstate.q}); else go('#/tenders'); });
 $('#btn-analyse').addEventListener('click', () => openAnalyse(''));
 $('#btn-import').addEventListener('click', openImport);

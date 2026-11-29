@@ -129,7 +129,8 @@ def _to_num(val) -> float:
 
 def process_excel(filepath: str) -> List[Dict]:
     import openpyxl
-    wb = openpyxl.load_workbook(filepath, data_only=True)
+    # read_only streams rows instead of loading the whole workbook — Tender247 exports run to 3,000 rows / 2 MB
+    wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
     all_tenders = []
 
     for sheet_name in wb.sheetnames:
@@ -138,7 +139,13 @@ def process_excel(filepath: str) -> List[Dict]:
         is_gem = (sn == "gem tenders" or sn.startswith("gem")) and "non" not in sn
         source = "GeM" if is_gem else "Non-GeM"
 
-        headers = [str(c.value or "").strip().lower() for c in ws[1]]
+        # header row = first row (of the top 10) that has a T247 ID / tender brief column
+        head_rows = list(ws.iter_rows(min_row=1, max_row=10, values_only=True))
+        hdr_i = next((i for i, r in enumerate(head_rows)
+                      if any(str(c or "").strip().lower() in ("t247 id", "t247id", "tender brief", "brief") for c in r)), 0)
+        if not head_rows:
+            continue
+        headers = [re.sub(r"\s+", " ", str(c or "")).strip().lower() for c in head_rows[hdr_i]]
 
         def col(*names):
             for name in names:
@@ -179,9 +186,13 @@ def process_excel(filepath: str) -> List[Dict]:
             "type_of_bid":  col("type of bid"),
             "doc_required": col("document required from seller"),
             "past_exp":     col("past experience of similar"),
+            "prebid":       col("pre bid meeting", "pre-bid meeting", "prebid meeting", "pre bid", "pre-bid", "prebid"),
+            "prebid_query": col("query submission", "last date for query", "last date of query", "clarification end"),
+            "published":    col("published date", "publish date", "published on", "start date"),
+            "portal":       col("website", "portal"),
         }
 
-        for row in ws.iter_rows(min_row=2, values_only=True):
+        for row in ws.iter_rows(min_row=hdr_i + 2, values_only=True):
             t247_id = row[idx["t247_id"]] if idx["t247_id"] is not None else None
             if not t247_id:
                 continue
@@ -190,7 +201,11 @@ def process_excel(filepath: str) -> List[Dict]:
                 i = idx.get(key)
                 return row[i] if i is not None and i < len(row) else ""
 
-            def cs(key): return str(cell(key) or "").strip()
+            def cs(key):
+                v = cell(key)
+                if hasattr(v, "strftime"):          # Excel date cell → dd-mm-yyyy like the text dates
+                    return v.strftime("%d-%m-%Y")
+                return str(v or "").strip()
 
             brief    = cs("brief")          # full text, no truncation
             cost     = _to_num(cell("cost"))
@@ -228,6 +243,10 @@ def process_excel(filepath: str) -> List[Dict]:
                 # ── Dates ────────────────────────────────────────
                 "deadline":              deadline,
                 "bid_submission_date":   deadline,   # alias used in analysis
+                "prebid_meeting":        cs("prebid"),
+                "prebid_query_date":     cs("prebid_query"),
+                "published_date":        cs("published"),
+                "portal":                cs("portal"),
                 "days_left":             dl,
                 "deadline_status":       deadline_status(dl),
                 # ── Eligibility ──────────────────────────────────

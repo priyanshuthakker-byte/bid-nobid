@@ -231,6 +231,7 @@ def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0,
         "state": lambda r: r["state"].lower(),
         "status": lambda r: STAGES.index(r["status"]) if r["status"] in STAGES else 99,
         "id": lambda r: r["id"],
+        "prebid": lambda r: (r["prebid_days"] if r["prebid_days"] is not None else 9999),
     }.get(sort, lambda r: (r["days_left"] if r["days_left"] is not None else 9999))
     rows.sort(key=key, reverse=(dir == "desc"))
     total = len(rows)
@@ -327,14 +328,21 @@ def dashboard(archived: int = 0):
 
 
 @router.get("/calendar")
-def calendar(month: str = ""):
-    """Bid due dates and pre-bid dates for one month (YYYY-MM)."""
+def calendar(month: str = "", scope: str = "short"):
+    """Bid due dates and pre-bid dates for one month (YYYY-MM).
+    scope: short = short-listed (Solo / JV) + BID / CONDITIONAL + tenders being worked on · prebid = pre-bid dates only · all"""
     from skills.common import parse_date
     y, m = (int(x) for x in (month or date.today().strftime("%Y-%m")).split("-"))
     events = []
     for k, t in _all().items():
         r = summary(k, t)
-        for kind, raw in (("due", r["deadline"]), ("prebid", r["prebid_date"])):
+        if scope == "short":
+            keep = ((t.get("screen") or {}).get("tier") in ("Solo", "JV") or r["verdict"] in ("BID", "CONDITIONAL")
+                    or r["status"] not in ("Identified", "No-Bid", "Not Interested"))
+            if not keep:
+                continue
+        kinds = (("prebid", r["prebid_date"]),) if scope == "prebid" else (("due", r["deadline"]), ("prebid", r["prebid_date"]))
+        for kind, raw in kinds:
             d = parse_date(raw)
             if d and d.year == y and d.month == m:
                 events.append({"day": d.day, "kind": kind, "id": r["id"], "name": r["name"][:80], "verdict": r["verdict"],
@@ -505,6 +513,7 @@ def profile_save(body: dict = Body(...)):
             if len(vals) >= n:
                 fin[f"avg_turnover_last_{n}_fy"] = round(sum(vals[-n:]) / n, 2)
     prof["_updated"] = datetime.now().strftime("%d-%b-%Y")
+    prof["_rev"] = int(prof.get("_rev", 0) or 0) + 1
     text = json.dumps(prof, indent=2, ensure_ascii=False)
     company.PROFILE_PATH.write_text(text, encoding="utf-8")
     try:   # older code paths keep a runtime copy; keep it identical

@@ -124,9 +124,10 @@ def _set_job(job_id: str, **kwargs):
         elif isinstance(result_dict, dict):
             result_dict.pop("doc_b64", None)
         try:
+            jf.parent.mkdir(parents=True, exist_ok=True)   # folder may have been cleaned while running
             jf.write_text(json.dumps(existing))
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"job {job_id}: could not save status: {e}")
         if doc_b64:
             try:
                 safe_job_id = re.sub(r"[^a-zA-Z0-9_-]", "", job_id)
@@ -478,9 +479,20 @@ async def lifespan(app: FastAPI):
             _prof_drive = OUTPUT_DIR / "nascent_profile.json"
             if load_from_drive(_prof_drive, filename="nascent_profile.json"):
                 _prof_bytes = _prof_drive.read_bytes()
-                if len(_prof_bytes) > 50:
+                # newer copy wins: a profile shipped with a deploy (higher _rev) is not overwritten by an older Drive copy
+                def _rev(b):
+                    try:
+                        return int(json.loads(b).get("_rev", 0))
+                    except Exception:
+                        return -1
+                _local_bytes = _prof_local.read_bytes() if _prof_local.exists() else b""
+                if len(_prof_bytes) > 50 and _rev(_prof_bytes) >= _rev(_local_bytes):
                     _prof_local.write_bytes(_prof_bytes)
                     print("✅ Profile restored from Drive")
+                elif _local_bytes:
+                    _prof_drive.write_bytes(_local_bytes)
+                    save_to_drive(_prof_drive, filename="nascent_profile.json")
+                    print("✅ Newer profile from this deploy copied to Drive")
     except Exception:
         pass
 
@@ -1351,51 +1363,108 @@ Return ONLY valid JSON, no markdown:
         return {"root_cause": f"AI diagnosis unavailable: {e}", "fixes": [{"step": 1, "action": "Check API key in Settings", "where": "Settings"}], "severity": "WARN", "affected_file": "unknown", "can_auto_fix": False}
 
 # ══ EXCEL IMPORT ════════════════════════════════════════════════════════════
-@app.post("/import-excel")
-async def import_excel(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith((".xlsx", ".xls")):
-        raise HTTPException(400, "Please upload an Excel file")
+IMPORT_FIELDS = ["ref_no", "brief", "tender_name", "org_name", "organization", "location", "estimated_cost", "estimated_cost_cr",
+                 "deadline", "bid_submission_date", "days_left", "deadline_status", "doc_fee", "tender_fee", "emd", "msme_exempt",
+                 "msme_exemption", "startup_exemption", "quantity", "eligibility", "checklist", "source", "tender_type", "is_gem",
+                 "state", "prebid_meeting", "prebid_query_date", "published_date", "portal", "bid_opening_date", "bid_validity",
+                 "ministry", "department", "office", "turnover_required", "experience_years", "contract_period",
+                 "similar_category", "evaluation_method", "pbg_percentage", "mse_preference", "mii_preference", "type_of_bid",
+                 "doc_required", "past_exp_required", "pq_criteria_excel"]
+_HEAVY_ARCHIVED = ("checklist", "checklist_raw", "eligibility", "doc_required", "pq_criteria_excel")
+
+
+def _import_excel_bytes(content: bytes, filename: str = "", progress=None) -> dict:
+    """Merge a Tender247 export into the database: new tenders are added, existing ones (same T247 ID) are updated,
+    analysed / hand-set verdicts are kept. Heavy text of closed, never-analysed tenders is dropped to keep memory low."""
+    import screening
+    say = progress or (lambda *_: None)
+    TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    LATEST_EXCEL_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mktemp(suffix=".xlsx", dir=str(TEMP_DIR)))
+    tmp.write_bytes(content)
     try:
-        content = await file.read()
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "File too large (max 50MB)")
-        tmp.write_bytes(content)
         LATEST_EXCEL_FILE.write_bytes(content)
+        say("Reading the Excel…", 5)
         tenders = process_excel(str(tmp))
-        import screening
+    finally:
+        tmp.unlink(missing_ok=True)
+    say(f"Merging {len(tenders)} tenders…", 35)
+    now = datetime.now().isoformat(timespec="seconds")
+    added = updated = 0
+    tiers: dict = {}
+    with db_lock:
         db = load_db()
-        added = updated = 0
-        now = datetime.now().isoformat(timespec="seconds")
-        for t in tenders:
-            tid = str(t.get("t247_id", ""))
+        for i, t in enumerate(tenders):
+            tid = str(t.get("t247_id", "")).strip()
             if not tid:
                 continue
-            existing = db["tenders"].get(tid, {})
+            existing = db["tenders"].get(tid)
             if existing:
-                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","source","is_gem","state"]:
-                    if t.get(field) is not None:
-                        existing[field] = t[field]
+                for field in IMPORT_FIELDS:
+                    v = t.get(field)
+                    if v not in (None, ""):
+                        existing[field] = v
                 existing["last_seen_in_import"] = now
-                screening.apply(existing)        # keeps analysed / hand-set verdicts
-                db["tenders"][tid] = existing
+                screening.apply(existing)            # keeps analysed / hand-set verdicts
+                rec = existing
                 updated += 1
             else:
                 t["imported_at"] = now
                 t["last_seen_in_import"] = now
                 screening.apply(t)
                 db["tenders"][tid] = t
+                rec = t
                 added += 1
-            t["verdict"] = db["tenders"][tid].get("verdict")
+            tier = (rec.get("screen") or {}).get("tier", "Review")
+            tiers[tier] = tiers.get(tier, 0) + 1
+            if i % 300 == 0:
+                say(f"Screening {i + 1} of {len(tenders)}…", 35 + int(50 * i / max(1, len(tenders))))
+        # keep memory and the Drive copy small: closed tenders nobody worked on lose their long text fields
+        trimmed = 0
+        for t in db["tenders"].values():
+            if days_left(t.get("deadline", "")) < -30 and not t.get("bid_no_bid_done") and (t.get("status") or "Identified") == "Identified":
+                for k in _HEAVY_ARCHIVED:
+                    if t.pop(k, None) is not None:
+                        trimmed += 1
+        say("Saving…", 90)
         save_db(db)
-        _log_activity("", f"Tender list imported: {added} new, {updated} updated")
-        return {"status": "success", "total": len(tenders), "added": added, "updated": updated,
-                "imported": len(tenders),
-                "bid": sum(1 for t in tenders if t.get("verdict") == "BID"),
-                "no_bid": sum(1 for t in tenders if t.get("verdict") == "NO-BID"),
-                "tenders": tenders}
-    finally:
-        tmp.unlink(missing_ok=True)
+    _log_activity("", f"Tender list imported ({filename or 'Excel'}): {added} new, {updated} updated")
+    return {"status": "success", "total": len(tenders), "added": added, "updated": updated, "imported": len(tenders),
+            "tiers": tiers, "bid": tiers.get("Solo", 0), "conditional": tiers.get("JV", 0),
+            "no_bid": tiers.get("Exclude", 0), "review": tiers.get("Review", 0)}
+
+
+@app.post("/import-excel")
+async def import_excel(file: UploadFile = File(...)):
+    """Old screens: same import, run off the main thread, small reply."""
+    if not file.filename.lower().endswith((".xlsx", ".xls", ".xlsm")):
+        raise HTTPException(400, "Please upload an Excel file")
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large (max 50MB)")
+    return await asyncio.to_thread(_import_excel_bytes, content, file.filename)
+
+
+@app.post("/api/v2/import")
+async def import_excel_job(file: UploadFile = File(...)):
+    """New screens: start the import in the background and return a job id to poll (/analyse-status/{job})."""
+    if not file.filename.lower().endswith((".xlsx", ".xls", ".xlsm")):
+        raise HTTPException(400, "Please upload the Tender247 Excel (.xlsx)")
+    content = await file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "File too large (max 50MB)")
+    job_id = "imp-" + uuid.uuid4().hex[:10]
+    _set_job(job_id, status="running", progress="Starting…", pct=1)
+
+    def run():
+        try:
+            res = _import_excel_bytes(content, file.filename,
+                                      progress=lambda msg, pct: _set_job(job_id, progress=msg, pct=pct))
+            _set_job(job_id, status="done", progress="Done", pct=100, result=res)
+        except Exception as e:
+            _set_job(job_id, status="error", error=str(e)[:300])
+    threading.Thread(target=run, daemon=True, name=job_id).start()
+    return {"job_id": job_id}
 
 @app.post("/sync-excel-latest")
 def sync_excel_latest():
@@ -2779,6 +2848,10 @@ def update_profile(data: dict = Body(...)):
                     flat_projects.append(item)
         data["projects"] = flat_projects
 
+    try:
+        data["_rev"] = int(json.loads(PROFILE_PATH.read_text(encoding="utf-8")).get("_rev", 0)) + 1
+    except Exception:
+        data["_rev"] = int(data.get("_rev", 0) or 0) + 1
     payload = json.dumps(data, indent=2, ensure_ascii=False)
     payload_bytes = payload.encode("utf-8")
 
