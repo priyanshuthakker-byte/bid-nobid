@@ -85,7 +85,7 @@ def build_prompt(tender: Dict, text: str, bnb: Dict = None) -> str:
 {RULES}
 
 COMPANY PROFILE (for the scorecard only — never quote its figures in a query):
-{common.profile_block()}
+{common.profile_block(text[:40000])}
 
 {marks}
 
@@ -178,11 +178,11 @@ def build_docx(d: Dict, tender: Dict) -> bytes:
 
 
 def run(tid: str, tender: Dict, progress=lambda m: None, bnb_json: Dict = None) -> Dict:
-    text = common.tender_text(tid, tender)
+    text = common.tender_text(tid, tender, skill="prebid")
     if len(text) < 500:
         raise RuntimeError("Full tender text not found. Upload the tender documents on Analyse once, then run this again.")
     progress("AI is writing the pre-bid queries (full-marks scorecard + consortium scan)…")
-    d = common.ask(build_prompt(tender, text, bnb_json))
+    d = common.ask(build_prompt(tender, text, bnb_json), task="prebid")
     if not d.get("queries"):
         raise RuntimeError("AI returned no queries — try again")
     progress("Building the letter…")

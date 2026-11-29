@@ -172,7 +172,7 @@ def build_prompt(tender: Dict, text: str) -> str:
 {RULES}
 
 COMPANY PROFILE (choose experience projects from here):
-{common.profile_block()}
+{common.profile_block(text[:40000])}
 
 TENDER DOCUMENTS:
 {text}
@@ -261,12 +261,12 @@ def build_docx(d: Dict, tender: Dict) -> Dict:
 
 
 def run(tid: str, tender: Dict, progress=lambda m: None) -> Dict:
-    text = common.tender_text(tid, tender)
+    text = common.tender_text(tid, tender, skill="forms")
     if len(text) < 500:
         raise RuntimeError("Full tender text not found. Upload the tender documents on Analyse once, then run this again.")
     progress("AI is listing the RFP formats and filling them…")
     try:
-        d = common.ask(build_prompt(tender, text))
+        d = common.ask(build_prompt(tender, text), task="forms")
     except Exception as e:
         progress(f"AI unavailable ({str(e)[:80]}) — using the standard form library")
         d = {"annexures": [{"annex": f"Form-{i}", "title": LIBRARY[k][0], "library": k, "signing": "Letterhead"}

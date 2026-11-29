@@ -93,7 +93,7 @@ def build_prompt(tender: Dict, text: str, bnb: Dict = None) -> str:
 {RULES}
 
 COMPANY PROFILE (only source of Nascent facts):
-{common.profile_block()}
+{common.profile_block(text[:40000])}
 {tq}
 
 TENDER DOCUMENTS:
@@ -183,11 +183,11 @@ def selfscore_docx(d: Dict, score: Dict, tender: Dict) -> bytes:
 
 
 def run(tid: str, tender: Dict, progress=lambda m: None, bnb_json: Dict = None) -> Dict:
-    text = common.tender_text(tid, tender)
+    text = common.tender_text(tid, tender, skill="proposal")
     if len(text) < 500:
         raise RuntimeError("Full tender text not found. Upload the tender documents on Analyse once, then run this again.")
     progress("AI is building the marks map and writing the proposal…")
-    d = common.ask(build_prompt(tender, text, bnb_json))
+    d = common.ask(build_prompt(tender, text, bnb_json), task="proposal")
     if not d.get("sections"):
         raise RuntimeError("AI returned no proposal sections — try again")
     score = selfscore(d.get("marks_map", []))

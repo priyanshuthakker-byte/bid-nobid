@@ -103,7 +103,7 @@ def read_text(name: str, data: bytes) -> str:
 
 
 def run(tid: str, tender: Dict, files: List[Tuple[str, bytes]], progress=lambda m: None) -> Dict:
-    rfp = common.tender_text(tid, tender, limit=120_000)
+    rfp = common.tender_text(tid, tender, limit=60_000, skill="finalcheck")
     if len(rfp) < 500:
         raise RuntimeError("RFP text not found for this tender. Analyse the RFP + corrigenda first, then run the final check.")
     progress("Reading the bid package…")
@@ -127,7 +127,7 @@ def run(tid: str, tender: Dict, files: List[Tuple[str, bytes]], progress=lambda 
     pack_text = "\n\n".join(texts)[:90_000]
 
     progress("Pass A — compliance clerk…")
-    a = common.ask(f"""{RULES_A}
+    a = common.ask(task="finalcheck", prompt=f"""{RULES_A}
 
 RFP + CORRIGENDA + PRE-BID RESPONSE (latest governs):
 {rfp}
@@ -138,10 +138,10 @@ PACK INVENTORY:
 PACK TEXT (excerpts):
 {pack_text[:40000]}""")
     progress("Pass B — hostile evaluator…")
-    b = common.ask(f"""{RULES_B}
+    b = common.ask(task="finalcheck", prompt=f"""{RULES_B}
 
 COMPANY PROFILE (true facts):
-{common.profile_block()}
+{common.profile_block(rfp[:40000])}
 
 RFP (excerpt):
 {rfp[:50000]}
