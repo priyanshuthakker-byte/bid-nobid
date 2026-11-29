@@ -1,0 +1,327 @@
+"""
+api_v2.py — small, fast JSON API for the new front end (static/app.html).
+
+Every list is paginated and never ships the raw RFP text. Expired tenders are archived automatically:
+they drop out of the lists unless ?archived=1 is asked for, but are never deleted.
+Who-did-what is written to the activity log (data/activity.json, backed up to Drive).
+"""
+import json
+import threading
+from contextvars import ContextVar
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+import auth
+
+router = APIRouter(prefix="/api/v2")
+current_user: ContextVar[str] = ContextVar("current_user", default="Team")
+
+ACTIVITY_FILE = Path(__file__).resolve().parent / "data" / "activity.json"
+_act_lock = threading.Lock()
+ACTIVITY_MAX = 3000
+
+STAGES = ["Identified", "Analysed", "Pre-bid Sent", "Documents Ready", "Submitted",
+          "Under Evaluation", "Won", "Lost", "No-Bid", "Not Interested"]
+OPEN_WORK = {"Analysed", "Pre-bid Sent", "Documents Ready"}
+DONE = {"Submitted", "Under Evaluation", "Won", "Lost"}
+HEAVY = {"raw_text", "full_text", "doc_b64", "pq_criteria_excel", "checklist_raw"}
+
+
+def M():
+    import main
+    return main
+
+
+# ── activity log ─────────────────────────────────────────────────────────────
+def _load_activity() -> list:
+    import persist
+    persist.TRACKED.setdefault(ACTIVITY_FILE, "activity.json")
+    persist.restore(ACTIVITY_FILE)
+    try:
+        return json.loads(ACTIVITY_FILE.read_text(encoding="utf-8")) if ACTIVITY_FILE.exists() else []
+    except Exception:
+        return []
+
+
+def log_activity(tid, text: str, user: str = None):
+    import persist
+    entry = {"ts": datetime.now().isoformat(timespec="seconds"), "user": user or current_user.get(),
+             "tid": str(tid or ""), "text": str(text)[:400]}
+    with _act_lock:
+        items = _load_activity()
+        items.append(entry)
+        items = items[-ACTIVITY_MAX:]
+        ACTIVITY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ACTIVITY_FILE.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
+    persist.backup(ACTIVITY_FILE, "activity.json")
+    return entry
+
+
+def activity(tid: str = "", limit: int = 50) -> list:
+    items = _load_activity()
+    if tid:
+        items = [a for a in items if a.get("tid") == str(tid)]
+    return list(reversed(items[-limit:]))
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+def _num(v) -> float:
+    try:
+        return float(str(v).replace(",", "").strip() or 0)
+    except Exception:
+        return 0.0
+
+
+def _prebid_date(t: dict) -> str:
+    for k in ("prebid_query_date", "prebid_date", "pre_bid_date", "prebid_meeting", "prebid_meeting_date", "pre_bid_meeting"):
+        if t.get(k):
+            return str(t[k])
+    return ""
+
+
+def summary(tid: str, t: dict) -> dict:
+    d = M().days_left(t.get("deadline") or t.get("bid_submission_date") or "")
+    pb = _prebid_date(t)
+    status = t.get("status") or t.get("stage") or "Identified"
+    return {
+        "id": str(tid), "tender_no": t.get("ref_no", ""), "name": (t.get("brief") or t.get("tender_name") or "")[:220],
+        "org": t.get("org_name") or t.get("organization") or "", "state": t.get("state") or t.get("location") or "",
+        "value_cr": round(_num(t.get("estimated_cost_cr")), 2), "emd": t.get("emd", ""),
+        "deadline": t.get("deadline") or t.get("bid_submission_date") or "", "days_left": d if d != 999 else None,
+        "prebid_date": pb, "prebid_days": (M().days_left(pb) if pb else None),
+        "verdict": t.get("verdict") or "REVIEW", "reason": str(t.get("reason") or "")[:240],
+        "status": status, "gem": str(t.get("is_gem", "")).lower() == "true",
+        "analysed": bool(t.get("bid_no_bid_done") in (True, "True", "true") or t.get("analysed_at")),
+        "archived": is_archived(t, d), "assigned_to": t.get("assigned_to", ""),
+        "outcome": t.get("outcome", ""),
+    }
+
+
+def is_archived(t: dict, d: int = None) -> bool:
+    if t.get("archived") is True:
+        return True
+    status = t.get("status") or ""
+    if status in DONE:
+        return False          # submitted / won / lost stay in Results and Tracker
+    if d is None:
+        d = M().days_left(t.get("deadline") or t.get("bid_submission_date") or "")
+    return d != 999 and d < 0
+
+
+def _all():
+    return M().load_db().get("tenders", {})
+
+
+# ── login ────────────────────────────────────────────────────────────────────
+@router.post("/login")
+def login(request: Request, body: dict = Body(...)):
+    name = str(body.get("name", "")).strip()
+    if not name:
+        raise HTTPException(400, "Please type your name")
+    if auth.enabled() and not auth.check_password(str(body.get("password", ""))):
+        raise HTTPException(401, "Wrong team password")
+    resp = JSONResponse({"status": "ok", "name": name[:40]})
+    resp.set_cookie(auth.COOKIE, auth.make_token(name), max_age=auth.MAX_AGE, httponly=True,
+                    samesite="lax",
+                    secure=request.headers.get("x-forwarded-proto", request.url.scheme) == "https")
+    log_activity("", "Signed in", user=name[:40])
+    return resp
+
+
+@router.post("/logout")
+def logout():
+    resp = JSONResponse({"status": "ok"})
+    resp.delete_cookie(auth.COOKIE)
+    return resp
+
+
+@router.get("/me")
+def me(request: Request):
+    return {"name": auth.user_from_request(request) or "", "login_required": auth.enabled()}
+
+
+# ── Today ────────────────────────────────────────────────────────────────────
+@router.get("/today")
+def today():
+    db = _all()
+    rows = [summary(k, t) for k, t in db.items()]
+    live = [r for r in rows if not r["archived"]]
+    soon = sorted([r for r in live if r["days_left"] is not None and 0 <= r["days_left"] <= 7],
+                  key=lambda r: r["days_left"])
+    prebid = sorted([r for r in live if r["prebid_days"] is not None and 0 <= r["prebid_days"] <= 7],
+                    key=lambda r: r["prebid_days"])
+    decide = [r for r in live if r["verdict"] in ("BID", "CONDITIONAL") and r["status"] == "Identified"]
+    decide.sort(key=lambda r: (r["days_left"] if r["days_left"] is not None else 999))
+    work = [r for r in live if r["status"] in OPEN_WORK]
+    try:
+        from ai_analyzer import get_all_api_keys
+        keys = len(get_all_api_keys())
+    except Exception:
+        keys = 0
+    try:
+        import company
+        alerts = company.profile().get("time_alerts", []) or []
+    except Exception:
+        alerts = []
+    last_import = max((str(t.get("imported_at", "")) for t in db.values()), default="")
+    return {
+        "counts": {"live": len(live), "archived": len(rows) - len(live), "due_7": len(soon),
+                   "prebid_7": len(prebid), "to_decide": len(decide), "in_work": len(work),
+                   "submitted": sum(1 for r in rows if r["status"] in ("Submitted", "Under Evaluation"))},
+        "due_soon": soon[:12], "prebid_soon": prebid[:8], "to_decide": decide[:12], "in_work": work[:12],
+        "activity": activity(limit=15), "ai_keys": keys, "alerts": alerts[:6],
+        "last_import": last_import,
+    }
+
+
+# ── Tenders list ─────────────────────────────────────────────────────────────
+@router.get("/tenders")
+def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0, gem: str = "",
+            sort: str = "deadline", page: int = 1, size: int = 50):
+    size = max(5, min(size, 200))
+    rows = [summary(k, t) for k, t in _all().items()]
+    if not archived:
+        rows = [r for r in rows if not r["archived"]]
+    elif archived == 2:
+        rows = [r for r in rows if r["archived"]]
+    if verdict:
+        want = {v.strip().upper() for v in verdict.split(",")}
+        rows = [r for r in rows if r["verdict"].upper() in want]
+    if status:
+        want = {s.strip() for s in status.split(",")}
+        rows = [r for r in rows if r["status"] in want]
+    if gem in ("0", "1"):
+        rows = [r for r in rows if r["gem"] == (gem == "1")]
+    if q:
+        words = q.lower().split()
+        rows = [r for r in rows if all(w in " ".join([r["id"], r["tender_no"], r["name"], r["org"], r["state"]]).lower()
+                                       for w in words)]
+    key = {
+        "deadline": lambda r: (r["days_left"] if r["days_left"] is not None else 9999),
+        "value": lambda r: -r["value_cr"],
+        "org": lambda r: r["org"].lower(),
+        "verdict": lambda r: ["BID", "CONDITIONAL", "REVIEW", "NO-BID"].index(r["verdict"]) if r["verdict"] in
+        ["BID", "CONDITIONAL", "REVIEW", "NO-BID"] else 9,
+    }.get(sort, lambda r: (r["days_left"] if r["days_left"] is not None else 9999))
+    rows.sort(key=key)
+    total = len(rows)
+    page = max(1, page)
+    facets = {}
+    for r in rows:
+        facets[r["verdict"]] = facets.get(r["verdict"], 0) + 1
+    return {"total": total, "page": page, "size": size, "pages": max(1, -(-total // size)),
+            "facets": facets, "items": rows[(page - 1) * size: page * size]}
+
+
+# ── Tender workspace ─────────────────────────────────────────────────────────
+@router.get("/tender/{tid}")
+def tender(tid: str):
+    t = M().get_tender(tid)
+    if not t:
+        raise HTTPException(404, "Tender not found")
+    try:
+        from skills import textstore
+        has_text = bool(textstore.load(tid)) or len(str(t.get("raw_text", ""))) > 200
+    except Exception:
+        has_text = len(str(t.get("raw_text", ""))) > 200
+    files = [f for f in M()._load_vault() if str(f.get("t247_id", "")) == str(tid)]
+    detail = {k: v for k, v in t.items() if k not in HEAVY}
+    return {"summary": summary(tid, t), "tender": detail, "has_text": has_text,
+            "files": files, "activity": activity(tid, 60), "stages": STAGES}
+
+
+@router.post("/tender/{tid}")
+def update_tender(tid: str, body: dict = Body(...)):
+    m = M()
+    allowed = {"status", "verdict", "notes_internal", "assigned_to", "archived", "outcome", "outcome_value",
+               "outcome_competitor", "outcome_notes", "prebid_date"}
+    with m.db_lock:
+        db = m.load_db()
+        t = db["tenders"].get(str(tid))
+        if not t:
+            raise HTTPException(404, "Tender not found")
+        changes = []
+        for k, v in body.items():
+            if k in allowed and t.get(k) != v:
+                changes.append(f"{k.replace('_', ' ')} → {v if not isinstance(v, str) else v[:80]}")
+                t[k] = v
+        if "status" in body:
+            t["stage"] = body["status"]
+            t["status_updated_at"] = datetime.now().isoformat()
+            if body["status"] in ("Won", "Lost"):
+                t["outcome"] = body["status"]
+                t.setdefault("outcome_date", datetime.now().isoformat())
+        if "verdict" in body:
+            t["verdict_manual"] = True
+        t["updated_at"] = datetime.now().isoformat()
+        db["tenders"][str(tid)] = t
+        m.save_db(db)
+    if changes:
+        log_activity(tid, "; ".join(changes))
+    return {"status": "ok", "summary": summary(tid, t)}
+
+
+@router.post("/tender/{tid}/note")
+def add_note(tid: str, body: dict = Body(...)):
+    text = str(body.get("text", "")).strip()
+    if not text:
+        raise HTTPException(400, "Empty note")
+    return {"status": "ok", "entry": log_activity(tid, "Note: " + text)}
+
+
+# ── Tracker (board) ──────────────────────────────────────────────────────────
+@router.get("/tracker")
+def tracker():
+    cols = {s: [] for s in ["Analysed", "Pre-bid Sent", "Documents Ready", "Submitted", "Under Evaluation"]}
+    for k, t in _all().items():
+        r = summary(k, t)
+        if r["status"] in cols and t.get("archived") is not True:   # someone moved it here on purpose
+            cols[r["status"]].append(r)
+    for v in cols.values():
+        v.sort(key=lambda r: (r["days_left"] if r["days_left"] is not None else 9999))
+    return {"columns": [{"stage": s, "items": v} for s, v in cols.items()]}
+
+
+# ── Results ──────────────────────────────────────────────────────────────────
+@router.get("/results")
+def results():
+    rows = [summary(k, t) for k, t in _all().items()]
+    done = [r for r in rows if r["status"] in ("Submitted", "Under Evaluation", "Won", "Lost") or r["outcome"]]
+    won = [r for r in done if (r["outcome"] or r["status"]) == "Won"]
+    lost = [r for r in done if (r["outcome"] or r["status"]) == "Lost"]
+    decided = len(won) + len(lost)
+    by_verdict = {}
+    for r in rows:
+        by_verdict[r["verdict"]] = by_verdict.get(r["verdict"], 0) + 1
+    return {"submitted": len(done), "won": len(won), "lost": len(lost),
+            "pending": len(done) - decided, "win_rate": round(100 * len(won) / decided) if decided else None,
+            "won_value_cr": round(sum(r["value_cr"] for r in won), 2), "by_verdict": by_verdict,
+            "items": sorted(done, key=lambda r: r["deadline"] or "", reverse=True)[:300]}
+
+
+@router.get("/activity")
+def activity_route(tid: str = "", limit: int = 100):
+    return {"items": activity(tid, max(1, min(limit, 500)))}
+
+
+# ── Settings (no key values ever leave the server) ───────────────────────────
+@router.get("/settings")
+def settings_view(request: Request):
+    from ai_analyzer import GEMINI_MODELS, _is_key_cooling, get_all_api_keys
+    keys = get_all_api_keys()
+    try:
+        import gdrive_sync
+        drive = bool(gdrive_sync.is_available())
+    except Exception:
+        drive = False
+    try:
+        from core.config import settings as _s
+        version = _s.app_version
+    except Exception:
+        version = "8"
+    return {"ai": {"keys": [{"preview": f"key {i + 1} · …{k[-4:]}", "cooling": bool(_is_key_cooling(k))}
+                            for i, k in enumerate(keys)], "models": list(GEMINI_MODELS)},
+            "drive": drive, "login": auth.enabled(), "user": auth.user_from_request(request) or "", "version": version}

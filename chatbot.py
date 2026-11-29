@@ -935,7 +935,12 @@ def _offline_return(response: str, history: List[Dict], user_message: str) -> Di
 def process_message(user_message: str, history: List[Dict]) -> Dict:
     """Process user message. Return response + any action results."""
     config = load_config()
-    api_key = config.get("gemini_api_key","")
+    try:
+        from ai_analyzer import get_all_api_keys, _is_key_cooling
+        keys = get_all_api_keys()
+        api_key = next((k for k in keys if not _is_key_cooling(k)), keys[0] if keys else "")
+    except Exception:
+        api_key = config.get("gemini_api_key", "")
     if not api_key:
         # Full offline rule-based chatbot — no API needed
         return _offline_chat(user_message, history)
