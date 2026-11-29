@@ -336,7 +336,7 @@ def calendar(month: str = "", scope: str = "short"):
     events = []
     for k, t in _all().items():
         r = summary(k, t)
-        if scope != "all":
+        if scope == "short":
             keep = ((t.get("screen") or {}).get("tier") in ("Solo", "JV") or r["verdict"] in ("BID", "CONDITIONAL")
                     or r["status"] not in ("Identified", "No-Bid", "Not Interested"))
             if not keep:
