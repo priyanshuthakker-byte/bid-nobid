@@ -1363,27 +1363,32 @@ async def import_excel(file: UploadFile = File(...)):
         tmp.write_bytes(content)
         LATEST_EXCEL_FILE.write_bytes(content)
         tenders = process_excel(str(tmp))
+        import screening
         db = load_db()
         added = updated = 0
+        now = datetime.now().isoformat(timespec="seconds")
         for t in tenders:
             tid = str(t.get("t247_id", ""))
             if not tid:
                 continue
             existing = db["tenders"].get(tid, {})
             if existing:
-                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","source","is_gem","state","stage"]:
+                for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr","deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd","msme_exempt","msme_exemption","eligibility","checklist","source","is_gem","state"]:
                     if t.get(field) is not None:
                         existing[field] = t[field]
-                if not existing.get("bid_no_bid_done"):
-                    existing["verdict"] = t.get("verdict")
-                    existing["verdict_color"] = t.get("verdict_color")
-                    existing["reason"] = t.get("reason")
+                existing["last_seen_in_import"] = now
+                screening.apply(existing)        # keeps analysed / hand-set verdicts
                 db["tenders"][tid] = existing
                 updated += 1
             else:
+                t["imported_at"] = now
+                t["last_seen_in_import"] = now
+                screening.apply(t)
                 db["tenders"][tid] = t
                 added += 1
+            t["verdict"] = db["tenders"][tid].get("verdict")
         save_db(db)
+        _log_activity("", f"Tender list imported: {added} new, {updated} updated")
         return {"status": "success", "total": len(tenders), "added": added, "updated": updated,
                 "imported": len(tenders),
                 "bid": sum(1 for t in tenders if t.get("verdict") == "BID"),
