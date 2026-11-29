@@ -34,23 +34,31 @@ NOT_OURS = ["civil work", "construction of", "road work", "building work", "repa
             "plumbing", "sewer", "pipeline laying", "water supply scheme", "electrical work", "electrification",
             "street light", "solar", "transformer", "substation", "cctv installation", "manpower supply",
             "outsourcing of manpower", "security guard", "housekeeping", "catering", "printing of", "stationery",
-            "furniture", "vehicle", "hiring of", "medical equipment", "medicine", "drugs", "laboratory equipment",
+            "furniture", "vehicle", "hiring of vehicle", "hiring of taxi", "hiring of car", "hiring of bus", "medical equipment", "medicine", "drugs", "laboratory equipment",
             "uniform", "ration", "fuel", "dredging", "boundary wall", "tree plantation", "desilting",
             "substation", "switchgear", "kv", "transmission line", "bridge", "railway line", "bye pass", "lift irrigation",
             "lift scheme", "dam", "canal", "irrigation project", "hydro", "boiler", "pump", "construction work",
             "road from", "construction of road", "warehous", "auction", "sale of", "sarfaesi", "laboratory", "lab instrument",
             "mobile network", "in-building solution", "corrosion", "pipelines", "tower", "civil", "sd wan", "sd-wan",
             "networking", "voip", "firewall", "cyber security", "email solution", "hiring of professionals",
-            "rpa", "spares", "motor", "lube oil", "oil sample"]
-STRONG_SOFTWARE = ["software", "portal", "web application", "mobile app", "gis-based", "gis based", "web gis", "erp",
-                   "e-governance", "egovernance", "application development", "digital platform", "dashboard"]
+            "rpa", "spares", "motor", "lube oil", "oil sample", "allotment", "renting", "lease", "shops", "culvert", "sump",
+            "dental", "liquid nitrogen", "microscope", "video wall", "furnace", "chair", "kitchen", "hostel", "toilet",
+            "ambulance", "x-ray", "mri", "ultrasound", "generator", "ups ", "air condition", "hvac", "lift", "elevator",
+            "fire fighting", "fire alarm", "streetlight", "street light", "led ", "flooring", "roofing", "plantation",
+            "blood bank", "equipment", "instrument", "laboratory", "printer", "scanner", "computers", "laptop", "desktop"]
+STRONG_SOFTWARE = ["software development", "application development", "portal", "web application", "mobile app",
+                   "gis-based", "gis based", "web gis", "erp", "e-governance", "egovernance", "digital platform",
+                   "development of software", "development and implementation", "design, development"]
 AMC_WORDS = ["annual maintenance", "amc", "comprehensive maintenance", "maintenance contract", "o&m", "operation and maintenance",
              "operations and maintenance", "support and maintenance"]
 BUILD_WORDS = ["development", "implementation", "design", "develop", "creation", "migration", "upgrad", "enhancement",
                "new ", "setting up", "establishment", "rfp for selection", "system integrator", "consultan"]
-SUPPLY_WORDS = ["supply of", "procurement of", "purchase of", "supply, installation", "supply and installation"]
-SERVICE_WORDS = ["software development", "application development", "implementation", "services", "development of",
-                 "design", "customi", "integration", "consultan", "survey", "mapping", "portal", "maintenance of software"]
+SUPPLY_WORDS = ["supply of", "procurement of", "purchase of", "supply, installation", "supply and installation",
+                "supply installation", "sitc", "engineering, procurement", "epc ", "design, supply", "design, engineering, supply",
+                "procurement:", "rate contract", "as per specification"]
+SERVICE_WORDS = ["software development", "application development", "development of software", "development and implementation",
+                 "design, development", "customi", "portal", "web gis", "gis based", "gis-based", "erp", "mobile app",
+                 "survey and mapping", "gis mapping", "consultan"]
 FIELD_SURVEY = ["drone", "uav", "lidar", "dgps", "total station", "topographic", "aerial survey", "aerial photograph",
                 "ground control point", "gcp", "bathymetric", "geotechnical"]
 
@@ -97,8 +105,14 @@ def screen(t: Dict) -> Dict:
                 "screened_at": datetime.now().isoformat(timespec="seconds"), **(extra or {})}
 
     # 1. not our line of work (unless the title is clearly software / GIS work too)
-    hit = next((w for w in NOT_OURS + _do_not_bid_words() if experience._kw(w).search(title)), None)
-    strong = experience._has(title, STRONG_SOFTWARE)
+    hit, hit_at = None, 10 ** 6
+    for w in NOT_OURS + _do_not_bid_words():
+        m = experience._kw(w).search(title)
+        if m and m.start() < hit_at:
+            hit, hit_at = w, m.start()
+    soft = [m.start() for w in STRONG_SOFTWARE for m in [experience._kw(w).search(title)] if m]
+    # Tender247 often joins several works in one brief: what the title OPENS with decides
+    strong = bool(soft) and not (hit_at < 100 and min(soft) > hit_at + 150)
     if hit and not strong:
         reasons.append(f"Not Nascent's line of work ('{hit}').")
         return out("Exclude")
@@ -134,6 +148,11 @@ def screen(t: Dict) -> Dict:
     if fs:
         tier = "JV"
         reasons.append(f"Field survey is core work ({', '.join(fs[:3])}) — bid with a survey partner (JV).")
+
+    # 5b. statutory Master / Development Plan: Nascent has the GIS part, not the planning authorship
+    if "master_plan" in ours:
+        tier = "JV"
+        reasons.append("Master / Development Plan — needs a town-planning partner (Nascent brings GIS, base map, geo-database).")
 
     # 6. experience against a usual PQ: one similar project of about 40 % of the tender value
     exp_status, exp_text = "", ""
