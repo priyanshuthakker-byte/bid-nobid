@@ -338,7 +338,7 @@ def settings_view(request: Request):
 def settings_keys(body: dict = Body(...)):
     """Save Gemini keys typed in Settings. Keys are written, never read back."""
     from ai_analyzer import load_config, save_config
-    keys = [str(k).strip() for k in body.get("keys", []) if str(k).strip().startswith("AI") and len(str(k).strip()) > 30]
+    keys = [str(k).strip() for k in body.get("keys", []) if str(k).strip().startswith("AIza") and len(str(k).strip()) > 30]
     if not keys:
         raise HTTPException(400, "No valid Gemini key found (keys start with 'AIza')")
     cfg = load_config()
@@ -380,6 +380,13 @@ def profile_save(body: dict = Body(...)):
     prof["_updated"] = datetime.now().strftime("%d-%b-%Y")
     text = json.dumps(prof, indent=2, ensure_ascii=False)
     company.PROFILE_PATH.write_text(text, encoding="utf-8")
+    try:   # older code paths keep a runtime copy; keep it identical
+        import os
+        rt = Path(os.environ.get("BIDNOBID_RUNTIME_DIR", "/tmp/bid-nobid")) / "nascent_profile.json"
+        if rt.exists():
+            rt.write_text(text, encoding="utf-8")
+    except Exception:
+        pass
     drive = False
     try:
         import gdrive_sync
