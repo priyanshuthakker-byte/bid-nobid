@@ -1,10 +1,10 @@
 """
 auth.py — simple team login for the whole app.
 
-- One shared team password: env TEAM_PASSWORD (falls back to ADMIN_TOKEN). Each person also types their name,
-  which is stamped on the activity log ("who did what").
+- Optional. Login is ON only when env TEAM_PASSWORD is set. Without it the app is open and a person may still
+  type their name once (no password), which is stamped on the activity log ("who did what").
 - Session = signed cookie (HMAC-SHA256, 14 days). Scripts can still use the X-Admin-Token header.
-- If neither TEAM_PASSWORD nor ADMIN_TOKEN is set (local development), login is switched off.
+- To switch the password on later: set TEAM_PASSWORD on Render. Nothing else changes.
 """
 import base64
 import hashlib
@@ -21,7 +21,7 @@ PUBLIC_PREFIXES = ("/login", "/api/v2/login", "/api/v2/me", "/healthz", "/assets
 
 
 def team_password() -> str:
-    return os.environ.get("TEAM_PASSWORD") or os.environ.get("ADMIN_TOKEN") or ""
+    return os.environ.get("TEAM_PASSWORD", "")
 
 
 def enabled() -> bool:
@@ -29,7 +29,7 @@ def enabled() -> bool:
 
 
 def _secret() -> bytes:
-    base = os.environ.get("SESSION_SECRET") or os.environ.get("JWT_SECRET") or team_password() or "dev"
+    base = os.environ.get("SESSION_SECRET") or os.environ.get("JWT_SECRET") or team_password() or os.environ.get("ADMIN_TOKEN") or "dev"
     return hashlib.sha256(("tiq:" + base).encode()).digest()
 
 
@@ -60,12 +60,12 @@ def check_password(pw: str) -> bool:
 
 def user_from_request(request) -> Optional[str]:
     """Name of the signed-in person, 'Admin' for a valid X-Admin-Token, None if not signed in."""
-    if not enabled():
-        return "Team"
     tok = request.cookies.get(COOKIE, "")
     name = read_token(tok) if tok else None
     if name:
         return name
+    if not enabled():
+        return "Team"
     admin = os.environ.get("ADMIN_TOKEN", "")
     hdr = request.headers.get("X-Admin-Token", "")
     if admin and hdr and hmac.compare_digest(hdr.encode(), admin.encode()):
@@ -75,3 +75,11 @@ def user_from_request(request) -> Optional[str]:
 
 def is_public(path: str) -> bool:
     return path == "/login" or any(path.startswith(p) for p in PUBLIC_PREFIXES)
+
+
+def is_signed_in_member(request) -> bool:
+    """True only when the password login is ON and this request carries a valid session."""
+    if not enabled():
+        return False
+    tok = request.cookies.get(COOKIE, "")
+    return bool(tok and read_token(tok))

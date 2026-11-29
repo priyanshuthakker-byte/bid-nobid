@@ -166,7 +166,31 @@ function openImport() {
       const r = await api('/import-excel', {method: 'POST', body: fd});
       $('#xres', m.el).innerHTML = `<div class="alert info">Imported ${h(r.total)} rows · ${h(r.added)} new · ${h(r.updated)} updated</div>`;
       b.textContent = 'Done';
-      route();
+      // ── Assistant ─────────────────────────────────────────────────────────────────
+(function assistant() {
+  const box = $('#ask'), fab = $('#ask-fab'), log = $('#ask-log');
+  const md = (t) => h(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  fab.addEventListener('click', () => {
+    box.hidden = false; fab.hidden = true; $('#ask-in').focus();
+    api('/api/mode').then((m) => { $('#ask-mode').textContent = m.offline_mode ? '· quick answers (no AI key)' : '· AI'; }).catch(() => {});
+  });
+  $('#ask-x').addEventListener('click', () => { box.hidden = true; fab.hidden = false; });
+  $('#ask-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = $('#ask-in').value.trim(); if (!q) return;
+    $('#ask-in').value = '';
+    log.insertAdjacentHTML('beforeend', `<div class="me">${h(q)}</div><div class="ai muted">…</div>`);
+    const out = log.lastElementChild; log.scrollTop = log.scrollHeight;
+    try {
+      const r = await api('/chat', {method: 'POST', json: {message: q}});
+      out.classList.remove('muted');
+      out.innerHTML = md(r.response || r.reply || 'No answer.') + (r.action_result ? `<div class="tsub">✓ ${h(r.action_result)}</div>` : '');
+    } catch (x) { out.textContent = 'Error: ' + x.message; }
+    log.scrollTop = log.scrollHeight;
+  });
+})();
+
+route();
     } catch (e) { $('#xres', m.el).innerHTML = `<div class="alert bad">${h(e.message)}</div>`; b.disabled = false; b.textContent = 'Import'; }
   });
 }
@@ -203,10 +227,9 @@ async function viewToday() {
 const tstate = {q: '', verdict: '', status: '', archived: 0, sort: 'deadline', page: 1, due: ''};
 async function viewTenders(params) {
   Object.assign(tstate, {page: 1}, params);
-  const qs = new URLSearchParams({q: tstate.q, verdict: tstate.verdict, status: tstate.status, archived: tstate.archived, sort: tstate.sort, page: tstate.page, size: 50});
+  const qs = new URLSearchParams({q: tstate.q, verdict: tstate.verdict, status: tstate.status, archived: tstate.archived, sort: tstate.sort, page: tstate.page, size: 50, due: tstate.due === '' ? -1 : tstate.due});
   const d = await api('/api/v2/tenders?' + qs);
-  let items = d.items;
-  if (tstate.due) items = items.filter((r) => r.days_left !== null && r.days_left <= Number(tstate.due));
+  const items = d.items;
   const seg = (key, opts) => `<div class="seg" data-key="${key}">${opts.map(([v, l]) => `<button data-v="${h(v)}" class="${String(tstate[key]) === String(v) ? 'on' : ''}">${h(l)}</button>`).join('')}</div>`;
   PAGE().innerHTML = `
     <div class="page-head"><div><h1>Tenders</h1><div class="muted">${d.total} ${tstate.archived === 2 ? 'archived' : tstate.archived ? 'in total' : 'live'} · closed tenders are archived automatically</div></div>
@@ -448,19 +471,19 @@ async function viewCompany() {
   const tby = fin.turnover_by_year || {};
   PAGE().innerHTML = `
     <div class="page-head"><div><h1>${h(co.name || 'Company')}</h1><div class="muted">One source of company facts used in every form, letter and check</div></div>
-      <a class="btn" href="/classic#profile">Edit profile (old screens)</a></div>
-    ${(p.data_conflicts || []).length ? `<div class="card" style="margin-bottom:14px"><h2>Values to confirm</h2>${p.data_conflicts.map((x) => `<div class="alert">${h(x)}</div>`).join('')}</div>` : ''}
+      <span class="muted small">Use ✎ Edit on any section · saved to Google Drive</span></div>
+    ${(p.data_conflicts || []).length ? `<div class="card" style="margin-bottom:14px"><h2>Values to confirm</h2><p class="muted small">Fix the value in its section, then mark the line resolved.</p>${p.data_conflicts.map((x, i) => `<div class="alert row" style="justify-content:space-between"><span>${h(x)}</span><button class="btn sm" data-resolve="${i}">Resolved ✓</button></div>`).join('')}</div>` : ''}
     <div class="grid g2">
-      <div class="card"><h2>Registration</h2><dl class="kv">${[['Legal name', co.legal_name || co.name], ['Status', co.legal_status], ['Incorporated', co.incorporated], ['Years in operation', co.years_in_operation], ['CIN', co.cin], ['PAN', co.pan], ['GSTIN', co.gstin], ['Udyam', co.udyam], ['Address', co.address || co.registered_address], ['Phone', co.phone], ['Website', co.website], ['Signatory', [sig.name, sig.designation].filter(Boolean).join(', ')]].filter(([, v]) => v).map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(typeof v === 'object' ? JSON.stringify(v) : v)}</dd>`).join('')}</dl></div>
-      <div class="card"><h2>Finance</h2>
+      <div class="card"><div class="card-head"><h2>Registration</h2><button class="btn sm" data-edit="reg">✎ Edit</button></div><dl class="kv">${[['Legal name', co.legal_name || co.name], ['Status', co.legal_status], ['Incorporated', co.incorporated], ['Years in operation', co.years_in_operation], ['CIN', co.cin], ['PAN', co.pan], ['GSTIN', co.gstin], ['Udyam', co.udyam], ['Address', co.address || co.registered_address], ['Phone', co.phone], ['Website', co.website], ['Signatory', [sig.name, sig.designation].filter(Boolean).join(', ')]].filter(([, v]) => v).map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(typeof v === 'object' ? JSON.stringify(v) : v)}</dd>`).join('')}</dl></div>
+      <div class="card"><div class="card-head"><h2>Finance</h2><button class="btn sm" data-edit="fin">✎ Edit</button></div>
         <table><thead><tr><th>Financial year</th><th class="right">Turnover (₹ Cr)</th></tr></thead><tbody>${Object.entries(tby).map(([y, v]) => `<tr><td>${h(y)}</td><td class="right">${h(v)}</td></tr>`).join('')}</tbody></table>
         <dl class="kv" style="margin-top:12px">${[['Average 2 yrs', fin.avg_turnover_last_2_fy], ['Average 3 yrs', fin.avg_turnover_last_3_fy], ['Average 5 yrs', fin.avg_turnover_last_5_fy], ['Net worth', fin.net_worth_cr ? fin.net_worth_cr + ' Cr' : ''], ['Note', fin.net_worth_confirm || fin.turnover_note]].filter(([, v]) => v).map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
-      <div class="card flush"><div class="card-head" style="padding:14px 16px 0"><h2>Certifications</h2></div>
+      <div class="card flush"><div class="card-head" style="padding:14px 16px 0"><h2>Certifications</h2><button class="btn sm" data-edit="cert">✎ Edit</button></div>
         <table><thead><tr><th>Certificate</th><th>Number</th><th>Valid to</th><th>Status</th></tr></thead><tbody>${Object.entries(certs).filter(([, c]) => c && typeof c === 'object').map(([k, c]) => `
           <tr><td>${h(c.standard || k.replace(/_/g, ' ').toUpperCase())}${c.level ? ' L' + h(c.level) : ''}</td><td>${h(c.cert_no || c.benchmark_id || c.number || '')}</td><td class="nowrap">${h(c.valid_to || '')}</td><td>${h(c.status || '')}${c.alert ? `<div class="tsub">${h(c.alert)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
-      <div class="card"><h2>People</h2><dl class="kv">${[['On rolls', emp.total_confirmed], ['As on', emp.as_on], ['GIS staff', emp.gis_staff], ['IT / development', emp.it_dev_staff], ['Degree (category 1)', emp.category_1_degree], ['Technical (category 1)', emp.category_1_technical]].filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
+      <div class="card"><div class="card-head"><h2>People</h2><button class="btn sm" data-edit="emp">✎ Edit</button></div><dl class="kv">${[['On rolls', emp.total_confirmed], ['As on', emp.as_on], ['GIS staff', emp.gis_staff], ['IT / development', emp.it_dev_staff], ['Degree (category 1)', emp.category_1_degree], ['Technical (category 1)', emp.category_1_technical]].filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `<dt>${h(k)}</dt><dd>${h(v)}</dd>`).join('')}</dl></div>
     </div>
-    <div class="card flush" style="margin-top:14px"><div class="card-head" style="padding:14px 16px 0"><h2>Past experience (${(p.projects || []).length})</h2></div>
+    <div class="card flush" style="margin-top:14px"><div class="card-head" style="padding:14px 16px 0"><h2>Past experience (${(p.projects || []).length})</h2><button class="btn sm" data-edit="proj">✎ Edit</button></div>
       <table><thead><tr><th>Project</th><th>Client</th><th>State</th><th>Role</th><th class="right">Value (₹ Cr)</th><th>Status</th></tr></thead><tbody>${(p.projects || []).map((x) => `
         <tr><td><div class="tname">${h(x.name)}</div><div class="tsub">${h((x.tags || []).join(', '))}</div></td><td>${h(x.client)}</td><td>${h(x.state)}</td><td>${h(x.role)}</td><td class="right">${h(x.value_cr ?? '')}${x.value_confirm ? `<div class="tsub">${h(x.value_confirm)}</div>` : ''}</td><td>${h(x.status)}</td></tr>`).join('')}</tbody></table></div>
     <div class="grid g2" style="margin-top:14px">
@@ -470,6 +493,7 @@ async function viewCompany() {
       <div class="card"><h2>Letterhead</h2><p>${lh.has_letterhead ? '✅ Letterhead on file — letters and the pre-bid letter use it.' : '⚠ No letterhead uploaded — letters use the plain header.'}</p>
         <div class="row"><input type="file" id="lf" accept=".docx"><button class="btn sm" id="lgo">Upload letterhead (.docx)</button></div></div>
     </div>`;
+  wireCompanyEdit(p);
   $('#vgo').addEventListener('click', async () => {
     const f = $('#vf').files[0]; if (!f) return toast('Choose a file', true);
     const fd = new FormData(); fd.append('file', f);
@@ -480,6 +504,100 @@ async function viewCompany() {
     const fd = new FormData(); fd.append('file', f);
     await api('/letterhead/upload', {method: 'POST', body: fd}); toast('Letterhead saved'); viewCompany();
   });
+}
+
+// ── Company editing ───────────────────────────────────────────────────────────
+async function saveProfile(patch, m) {
+  try {
+    const r = await api('/api/v2/profile', {method: 'POST', json: patch});
+    toast(r.drive ? 'Saved (and backed up to Drive)' : 'Saved');
+    m && m.close(); viewCompany();
+  } catch (e) { toast(e.message, true); }
+}
+
+function fieldsForm(title, rows, onSave) {
+  const m = modal(`<h2>${h(title)}</h2><div class="grid g2">${rows.map(([k, l, v]) => `<label>${h(l)}<input data-k="${h(k)}" value="${h(v ?? '')}"></label>`).join('')}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn primary" id="fsave">Save</button></div>`);
+  $('#fsave', m.el).addEventListener('click', () => {
+    const out = {}; $$('input[data-k]', m.el).forEach((i) => { out[i.dataset.k] = i.value.trim(); }); onSave(out, m);
+  });
+}
+
+const numOr = (v) => (v !== '' && !isNaN(Number(v)) ? Number(v) : v);
+
+function wireCompanyEdit(p) {
+  const co = p.company || {}, fin = p.finance || {}, certs = p.certifications || {}, emp = p.employees || {};
+  $$('[data-resolve]').forEach((b) => b.addEventListener('click', () => {
+    const left = (p.data_conflicts || []).filter((_, i) => i !== Number(b.dataset.resolve));
+    saveProfile({data_conflicts: left});
+  }));
+  const ed = {
+    reg() {
+      const sig = co.signatory || {};
+      fieldsForm('Registration', [['legal_name', 'Legal name', co.legal_name], ['legal_status', 'Status', co.legal_status], ['incorporated', 'Incorporated', co.incorporated],
+        ['cin', 'CIN', co.cin], ['pan', 'PAN', co.pan], ['gstin', 'GSTIN', co.gstin], ['udyam', 'Udyam', co.udyam], ['address', 'Address', co.address],
+        ['phone', 'Phone', co.phone], ['email', 'E-mail', co.email], ['tender_email', 'Tender e-mail', co.tender_email], ['website', 'Website', co.website],
+        ['sig_name', 'Signatory name', sig.name], ['sig_desig', 'Signatory designation', sig.designation]],
+      (o, m) => { const {sig_name, sig_desig, ...rest} = o; saveProfile({company: {...rest, signatory: {...sig, name: sig_name, designation: sig_desig}}}, m); });
+    },
+    fin() {
+      const tby = fin.turnover_by_year || {};
+      const m = modal(`<h2>Finance</h2><p class="muted small">Turnover in ₹ Cr. Averages are worked out again when you save.</p>
+        <table><thead><tr><th>Financial year</th><th>Turnover (₹ Cr)</th><th></th></tr></thead><tbody id="ty">${Object.entries(tby).map(([y, v]) => `<tr><td><input value="${h(y)}" data-y></td><td><input value="${h(v)}" data-v></td><td><button class="btn sm" data-rm>✕</button></td></tr>`).join('')}</tbody></table>
+        <button class="btn sm" id="addy" style="margin-top:8px">＋ Add year</button>
+        <div class="grid g2" style="margin-top:12px"><label>Net worth (₹ Cr)<input id="nw" value="${h(fin.net_worth_cr ?? '')}"></label><label>Note on net worth<input id="nwn" value="${h(fin.net_worth_confirm || '')}"></label></div>
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn primary" id="fsave">Save</button></div>`);
+      const wireRm = () => $$('[data-rm]', m.el).forEach((b) => { b.onclick = () => b.closest('tr').remove(); });
+      wireRm();
+      $('#addy', m.el).addEventListener('click', () => { $('#ty', m.el).insertAdjacentHTML('beforeend', '<tr><td><input data-y placeholder="2025-26"></td><td><input data-v></td><td><button class="btn sm" data-rm>✕</button></td></tr>'); wireRm(); });
+      $('#fsave', m.el).addEventListener('click', () => {
+        const t = {}; $$('#ty tr', m.el).forEach((tr) => { const y = $('[data-y]', tr).value.trim(), v = $('[data-v]', tr).value.trim(); if (y && v) t[y] = numOr(v); });
+        saveProfile({finance: {turnover_by_year: t, net_worth_cr: numOr($('#nw', m.el).value.trim()), net_worth_confirm: $('#nwn', m.el).value.trim()}}, m);
+      });
+    },
+    cert() {
+      const keys = Object.keys(certs).filter((k) => certs[k] && typeof certs[k] === 'object');
+      const m = modal(`<h2>Certifications</h2><table><thead><tr><th>Certificate</th><th>Number</th><th>Valid from</th><th>Valid to</th><th>Status</th></tr></thead><tbody>${keys.map((k) => { const c = certs[k]; return `
+        <tr data-c="${h(k)}"><td>${h(c.standard || k.replace(/_/g, ' ').toUpperCase())}</td><td><input data-f="${c.cert_no !== undefined || !c.benchmark_id ? 'cert_no' : 'benchmark_id'}" value="${h(c.cert_no ?? c.benchmark_id ?? '')}"></td>
+        <td><input data-f="valid_from" value="${h(c.valid_from || '')}"></td><td><input data-f="valid_to" value="${h(c.valid_to || '')}"></td>
+        <td><select data-f="status">${['ACTIVE', 'EXPIRED', 'APPLIED', 'NOT HELD'].map((x) => `<option ${String(c.status || '').toUpperCase() === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td></tr>`; }).join('')}</tbody></table>
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn primary" id="fsave">Save</button></div>`);
+      m.el.style.width = 'min(900px, 96vw)';
+      $('#fsave', m.el).addEventListener('click', () => {
+        const out = {}; $$('tr[data-c]', m.el).forEach((tr) => { out[tr.dataset.c] = {}; $$('[data-f]', tr).forEach((i) => { out[tr.dataset.c][i.dataset.f] = i.value.trim(); }); });
+        saveProfile({certifications: out}, m);
+      });
+    },
+    emp() {
+      fieldsForm('People', [['total_confirmed', 'On rolls', emp.total_confirmed], ['as_on', 'As on', emp.as_on], ['gis_staff', 'GIS staff', emp.gis_staff], ['it_dev_staff', 'IT / development', emp.it_dev_staff],
+        ['category_1_degree', 'Degree (category 1)', emp.category_1_degree], ['category_1_technical', 'Technical (category 1)', emp.category_1_technical]],
+      (o, m) => { Object.keys(o).forEach((k) => { if (k !== 'as_on') o[k] = numOr(o[k]); }); saveProfile({employees: o}, m); });
+    },
+    proj() {
+      const list = (p.projects || []).map((x) => ({...x}));
+      const row = (x, i) => `<tr data-i="${i}"><td><input data-f="name" value="${h(x.name || '')}"></td><td><input data-f="client" value="${h(x.client || '')}"></td><td><input data-f="state" value="${h(x.state || '')}" style="width:110px"></td>
+        <td><select data-f="role">${['Solo', 'Lead Bidder', 'Consortium Member', 'Sub-contractor'].map((r) => `<option ${x.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+        <td><input data-f="value_cr" value="${h(x.value_cr ?? '')}" style="width:80px"></td><td><select data-f="status">${['Completed', 'Ongoing'].map((r) => `<option ${x.status === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+        <td><input data-f="tags" value="${h((x.tags || []).join(', '))}"></td><td><button class="btn sm" data-rm>✕</button></td></tr>`;
+      const m = modal(`<h2>Past experience</h2><p class="muted small">Other details stored with each project (work order, dates, scope) are kept as they are.</p>
+        <div style="overflow-x:auto"><table><thead><tr><th>Project</th><th>Client</th><th>State</th><th>Role</th><th>₹ Cr</th><th>Status</th><th>Tags</th><th></th></tr></thead><tbody id="pj">${list.map(row).join('')}</tbody></table></div>
+        <button class="btn sm" id="addp" style="margin-top:8px">＋ Add project</button>
+        <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" data-close>Cancel</button><button class="btn primary" id="fsave">Save</button></div>`);
+      m.el.style.width = 'min(1200px, 97vw)';
+      const wireRm = () => $$('[data-rm]', m.el).forEach((b) => { b.onclick = () => b.closest('tr').remove(); });
+      wireRm();
+      $('#addp', m.el).addEventListener('click', () => { list.push({}); $('#pj', m.el).insertAdjacentHTML('beforeend', row({}, list.length - 1)); wireRm(); });
+      $('#fsave', m.el).addEventListener('click', () => {
+        const out = $$('#pj tr', m.el).map((tr) => {
+          const x = {...list[Number(tr.dataset.i)]};
+          $$('[data-f]', tr).forEach((i) => { const v = i.value.trim(); x[i.dataset.f] = i.dataset.f === 'tags' ? v.split(',').map((t) => t.trim()).filter(Boolean) : i.dataset.f === 'value_cr' ? numOr(v) : v; });
+          return x;
+        }).filter((x) => x.name);
+        saveProfile({projects: out}, m);
+      });
+    },
+  };
+  $$('[data-edit]').forEach((b) => b.addEventListener('click', () => ed[b.dataset.edit]()));
 }
 
 // ── Settings ──────────────────────────────────────────────────────────────────
@@ -496,14 +614,15 @@ async function viewSettings() {
         <p class="muted small">Free keys: aistudio.google.com → Get API key. Two or three keys from different Google accounts avoid “busy” errors.</p></div>
       <div class="card"><h2>Storage & access</h2>
         <dl class="kv"><dt>Google Drive backup</dt><dd>${s.drive ? '✅ connected — settings, documents and activity survive restarts' : '⚠ not connected — set GDRIVE_CREDENTIALS and GDRIVE_FOLDER_ID on Render'}</dd>
-          <dt>Team login</dt><dd>${s.login ? '✅ on (team password)' : '⚠ off — set TEAM_PASSWORD on Render'}</dd>
-          <dt>Signed in as</dt><dd>${h(s.user)}</dd><dt>Version</dt><dd>${h(s.version)}</dd></dl>
+          <dt>Team password</dt><dd>${s.login ? '✅ on' : 'off — anyone with the link can open the app. To switch it on later, set TEAM_PASSWORD on Render.'}</dd>
+          <dt>Your name</dt><dd>${h(s.user)}</dd><dt>Version</dt><dd>${h(s.version)}</dd></dl>
         <div class="row" style="margin-top:12px"><a class="btn" href="/classic">Open old screens</a><a class="btn" href="/diagnose" target="_blank">System check</a></div></div>
     </div>`;
   $('#ksave').addEventListener('click', async () => {
     const keys = $('#keys').value.split(/\s+/).map((k) => k.trim()).filter((k) => k.length > 20);
     if (!keys.length) return toast('Paste at least one key', true);
-    await api('/config', {method: 'POST', json: {gemini_api_keys: keys}}); toast('Keys saved'); viewSettings();
+    try { const r = await api('/api/v2/settings/keys', {method: 'POST', json: {keys}}); toast(`${r.count} key(s) saved`); viewSettings(); }
+    catch (x) { toast(x.message, true); }
   });
   $('#ktest').addEventListener('click', async (e) => {
     e.target.disabled = true; $('#kres').textContent = 'Testing…';
@@ -537,5 +656,33 @@ $('#qform').addEventListener('submit', (e) => { e.preventDefault(); tstate.q = $
 $('#btn-analyse').addEventListener('click', () => openAnalyse(''));
 $('#btn-import').addEventListener('click', openImport);
 $('#logout').addEventListener('click', async (e) => { e.preventDefault(); await fetch('/api/v2/logout', {method: 'POST'}); location.href = '/login'; });
-api('/api/v2/me').then((m) => { $('#who').textContent = m.name ? 'Signed in: ' + m.name : ''; }).catch(() => {});
+api('/api/v2/me').then((m) => {
+  if (!m.name || m.name === 'Team') { $('#who').innerHTML = '<a href="/login">Set your name</a>'; $('#logout').style.display = 'none'; }
+  else $('#who').textContent = (m.login_required ? 'Signed in: ' : 'You: ') + m.name;
+  if (!m.login_required) $('#logout').textContent = 'Change name';
+}).catch(() => {});
+// ── Assistant ─────────────────────────────────────────────────────────────────
+(function assistant() {
+  const box = $('#ask'), fab = $('#ask-fab'), log = $('#ask-log');
+  const md = (t) => h(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  fab.addEventListener('click', () => {
+    box.hidden = false; fab.hidden = true; $('#ask-in').focus();
+    api('/api/mode').then((m) => { $('#ask-mode').textContent = m.offline_mode ? '· quick answers (no AI key)' : '· AI'; }).catch(() => {});
+  });
+  $('#ask-x').addEventListener('click', () => { box.hidden = true; fab.hidden = false; });
+  $('#ask-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = $('#ask-in').value.trim(); if (!q) return;
+    $('#ask-in').value = '';
+    log.insertAdjacentHTML('beforeend', `<div class="me">${h(q)}</div><div class="ai muted">…</div>`);
+    const out = log.lastElementChild; log.scrollTop = log.scrollHeight;
+    try {
+      const r = await api('/chat', {method: 'POST', json: {message: q}});
+      out.classList.remove('muted');
+      out.innerHTML = md(r.response || r.reply || 'No answer.') + (r.action_result ? `<div class="tsub">✓ ${h(r.action_result)}</div>` : '');
+    } catch (x) { out.textContent = 'Error: ' + x.message; }
+    log.scrollTop = log.scrollHeight;
+  });
+})();
+
 route();

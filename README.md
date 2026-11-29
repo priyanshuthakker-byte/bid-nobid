@@ -6,7 +6,9 @@ FastAPI tender analysis app with Nascent's bid skills built in (runs on free Gem
 ## v8 — new screens, team login, data that survives restarts
 
 - **New app at `/`** with 7 screens: Today, Tenders, Tender workspace (Overview · Documents · Bid/No-Bid · Pre-bid · Forms & Proposal · Final Check · Activity), Tracker, Results, Company, Settings. The old interface stays at **`/classic`**.
-- **Team login**: one shared password (`TEAM_PASSWORD` on Render; falls back to `ADMIN_TOKEN`) plus each person's name, which is stamped on the activity log. No password set = login off (local use).
+- **Login is optional**: the app is open by default; each person can type their name (no password) so the activity log shows who did what. To require a password later, set `TEAM_PASSWORD` on Render.
+- **Company profile** is edited directly on the Company screen (registration, finance, certificates, people, projects); averages are recalculated and the file is backed up to Drive.
+- **Bid assistant** (💬 Ask) is available on every screen.
 - **Survives restarts**: settings, vault documents, uploaded RFPs, built documents, partners, watchlist, letterhead and the activity log are copied to the Google Drive folder and restored on start (`persist.py`).
 - **No more freezes**: AI routes run in worker threads; Gemini calls time out; less busy model first.
 - **Closed tenders are archived automatically** — hidden from lists, never deleted (filter "Archived" to see them).
