@@ -11,6 +11,8 @@ NascentChecker v4 - Production-Ready
 
 import json
 import re
+
+import company
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -71,21 +73,21 @@ class NascentChecker:
 
     def check_company_registration(self, criteria_text: str) -> Dict:
         years_required = self._extract_number(criteria_text, ["years", "year"])
-        nascent_years = self.p["company"].get("years_in_operation", 19)
+        nascent_years = company.years_in_operation()
         ref_year = self._extract_ref_year(criteria_text)
 
         if years_required and nascent_years < years_required:
             return self._no(
                 f"Tender requires {int(years_required)} years in operation. "
-                f"Nascent was incorporated on 23 June 2006 — {nascent_years} years old. "
+                f"Nascent was incorporated on {company.co().get('incorporated','')} — {nascent_years} years old. "
                 f"Requirement is not met."
             )
         ref_note = f" as on {ref_year}" if ref_year else ""
         return self._meets(
-            f"Nascent Info Technologies Pvt. Ltd. is a Private Limited Company "
-            f"(CIN: U72200GJ2006PTC048723), incorporated 23 June 2006. "
+            f"{company.name()} is a {company.co().get('legal_status','Private Limited Company')} "
+            f"(CIN: {company.co().get('cin','')}), incorporated {company.co().get('incorporated','')}. "
             f"{nascent_years} years in operation{ref_note}. "
-            f"Registered office: A-805, Shapath IV, SG Highway, Ahmedabad, Gujarat 380015. "
+            f"Registered office: {company.address()}. "
             f"Company registration certificate and MoA available."
         )
 
@@ -107,10 +109,8 @@ class NascentChecker:
             avg = fin.get("avg_turnover_last_3_fy", 17.18)
             fy_label = "FY 2022-23 to FY 2024-25"
 
-        fy_detail = (
-            f"FY 2022-23: Rs. 16.36 Cr | FY 2023-24: Rs. 16.36 Cr | FY 2024-25: Rs. 18.83 Cr. "
-            f"Average ({fy_label}): Rs. {avg:.2f} Cr."
-        )
+        n_years = 2 if "2023-24 and" in fy_label else 5 if "2020-21" in fy_label else 3
+        fy_detail = f"{company.turnover_line(n_years)}. Average ({fy_label}): Rs. {avg:.2f} Cr."
 
         if required_cr:
             if avg >= required_cr:
@@ -118,29 +118,20 @@ class NascentChecker:
                     f"Required average annual turnover: Rs. {required_cr} Cr. "
                     f"Nascent average ({fy_label}): Rs. {avg:.2f} Cr. "
                     f"Requirement is met. {fy_detail} "
-                    f"Audited P&L statements and CA certificate (CA: Anuj J. Sharedalal) available."
+                    f"Audited P&L statements and CA certificate ({company.fin().get('ca_firm', 'CA')}) available."
                 )
-            elif required_cr <= 20.0:
-                # MSME relaxation may apply
+            elif required_cr <= avg * 1.5:
                 return self._conditional(
                     f"Required average annual turnover: Rs. {required_cr} Cr. "
-                    f"Nascent average ({fy_label}): Rs. {avg:.2f} Cr — below threshold by "
-                    f"Rs. {(required_cr - avg):.2f} Cr. "
-                    f"As Nascent is MSME (UDYAM-GJ-01-0007420), raise pre-bid query: "
-                    f"'As per MSME Procurement Policy 2012 and DoE OM dated November 2020, "
-                    f"MSMEs are eligible for turnover relaxation of up to 50%. "
-                    f"Kindly confirm if MSME turnover relaxation norms apply and whether "
-                    f"Nascent's average annual turnover of Rs. {avg:.2f} Cr qualifies under "
-                    f"the relaxed criterion.'"
+                    f"Nascent average ({fy_label}): Rs. {avg:.2f} Cr — short by Rs. {(required_cr - avg):.2f} Cr. "
+                    f"Routes: (a) pre-bid query to reduce the threshold or allow the best 3 of last 5 years, "
+                    f"(b) consortium / JV with a partner whose turnover can be counted. {fy_detail}"
                 )
             else:
-                # Even with MSME relaxation, won't qualify
                 return self._no(
                     f"Required average annual turnover: Rs. {required_cr} Cr. "
-                    f"Nascent average ({fy_label}): Rs. {avg:.2f} Cr. "
-                    f"Gap of Rs. {(required_cr - avg):.2f} Cr. "
-                    f"Even with MSME 50% relaxation, Nascent does not qualify. "
-                    f"Recommend NO-BID unless JV with a larger firm is possible."
+                    f"Nascent average ({fy_label}): Rs. {avg:.2f} Cr — gap Rs. {(required_cr - avg):.2f} Cr. "
+                    f"Only route: consortium / JV lead with the required turnover (check the RFP allows it)."
                 )
 
         return self._meets(
@@ -157,7 +148,8 @@ class NascentChecker:
         )
 
     def check_cmmi(self, criteria_text: str) -> Dict:
-        level_required = self._extract_number(criteria_text, ["level", "cmmi"])
+        _m = re.search(r"(?:level|ml|maturity level)\s*[-:]?\s*(\d)", criteria_text, re.I)
+        level_required = float(_m.group(1)) if _m else None
         cmmi = self.p["certifications"]["cmmi"]
         level_held = cmmi.get("level", 3)
 
@@ -311,7 +303,7 @@ class NascentChecker:
             criteria_text,
             ["employee", "staff", "manpower", "headcount", "personnel", "resource"])
         emp = self.p["employees"]
-        total = emp.get("total_confirmed", 67)
+        total = company.employees() or emp.get("total_confirmed", 0)
 
         if required:
             if total >= required:
@@ -321,7 +313,7 @@ class NascentChecker:
                     f"GIS specialists: {emp.get('gis_staff', 11)}, "
                     f"IT/Software developers: {emp.get('it_dev_staff', 21)}, "
                     f"plus QA, Project Management, Business Analysis and support teams. "
-                    f"Employee Strength Certificate available (Annexure format)."
+                    f"Employee Strength Certificate from HR (count as per live HR sheet, {emp.get('as_on','')})."
                 )
             else:
                 return self._conditional(
@@ -330,7 +322,7 @@ class NascentChecker:
                     f"Raise pre-bid query: 'The minimum employee strength is specified as {int(required)}. "
                     f"Kindly clarify whether (a) contract/project-based staff may be included, "
                     f"and (b) if consortium partner employees may be counted towards this requirement, "
-                    f"as per principles of non-restrictive eligibility under GFR 2017 Rule 144(xi).'"
+                    f"so that qualified firms are not excluded.'"
                 )
 
         return self._meets(
@@ -342,15 +334,15 @@ class NascentChecker:
     def check_solvency(self, criteria_text: str) -> Dict:
         required_cr = self._extract_amount_cr(criteria_text)
         fin = self.p["finance"]
-        net_worth = fin.get("net_worth_cr", 26.09)
-        solvency_amount = fin.get("solvency_amount_cr", 2.61)
+        net_worth = fin.get("net_worth_cr", 0)
+        solvency_amount = fin.get("solvency_amount_cr", 0)
 
         if required_cr:
             if net_worth >= required_cr:
                 return self._meets(
                     f"Required solvency: Rs. {required_cr} Cr. "
                     f"Nascent net worth: Rs. {net_worth} Cr. "
-                    f"Solvency certificate obtainable from our banker. "
+                    f"Solvency certificate obtainable from our banker ({company.banker()}). "
                     f"To be submitted as per specified format."
                 )
             elif solvency_amount >= required_cr:
@@ -374,7 +366,11 @@ class NascentChecker:
         )
 
     def check_emd(self, criteria_text: str) -> Dict:
-        if self.p["certifications"].get("msme_udyam"):
+        t = criteria_text.lower()
+        if re.search(r"(msme|mse|micro|small)[^.]{0,80}exempt|exempt[^.]{0,80}(msme|mse|micro|small)", t):
+            return self._meets(f"RFP exempts MSEs from EMD. Submit Udyam certificate ({company.co().get('udyam','')}) "
+                               f"as exemption proof. {company.co().get('udyam_note','')}")
+        if self.p["certifications"].get("msme_udyam") or company.co().get("msme"):
             udyam = self.p["company"].get("udyam", "UDYAM-GJ-01-0007420")
             return self._conditional(
                 f"Nascent is a registered MSME ({udyam}). "
@@ -391,8 +387,8 @@ class NascentChecker:
             "Nascent Info Technologies Pvt. Ltd. is not blacklisted or debarred "
             "by any Government department, PSU, or statutory body in India. "
             "Self-declaration / Affidavit as per specified Annexure will be prepared, "
-            "duly notarized on non-judicial stamp paper and signed by Hitesh Patel (CAO), "
-            "Authorised Signatory. *** Verify POA validity before signing (expires 31-Mar-2026). ***"
+            f"duly notarized on non-judicial stamp paper and signed by {company.signatory().get('name','the authorised signatory')} "
+            f"({company.signatory().get('designation','')}). Bid-specific POA needed unless the RFP accepts a general one."
         )
 
     def check_cert_in(self, criteria_text: str) -> Dict:
@@ -426,7 +422,7 @@ class NascentChecker:
 
     def check_local_office(self, criteria_text: str) -> Dict:
         return self._conditional(
-            "Nascent's only registered and operational office is in Ahmedabad, Gujarat. "
+            f"Nascent's only registered and operational office: {company.address()}. "
             "Raise pre-bid query: 'Kindly clarify whether a formal written undertaking "
             "to establish a local support office or deploy a resident project team within "
             "30 days of contract award is acceptable in lieu of an existing registered "
@@ -454,13 +450,6 @@ class NascentChecker:
     def check_criteria(self, criteria_text: str) -> Dict:
         text = criteria_text.lower()
 
-        if any(k in text for k in [
-            "incorporat", "compan", "private limited", "llp", "partnership firm",
-            "years of operation", "years in operation", "in operation for", "years as on",
-            "registered company", "firm registration"
-        ]):
-            return self.check_company_registration(criteria_text)
-
         if any(k in text for k in ["turnover", "annual turnover", "financial turnover", "average annual"]):
             return self.check_turnover(criteria_text)
 
@@ -485,12 +474,19 @@ class NascentChecker:
         ]):
             return self.check_employee_strength(criteria_text)
 
-        if any(k in text for k in [
-            "gis", "mobile gis", "web gis", "gis project", "gis-based",
+        if re.search(r"\bgis\b", text) or any(k in text for k in [
+            "mobile gis", "web gis", "gis project", "gis-based",
             "geospatial", "mapping project", "geo portal", "geo-tagging",
             "geographic information", "cadastral", "land records"
         ]):
             return self.check_gis_experience(criteria_text)
+
+        if any(k in text for k in [
+            "incorporat", "private limited", "llp", "partnership firm", "registered under the companies act",
+            "years of operation", "years in operation", "in operation for", "years as on",
+            "registered company", "firm registration"
+        ]):
+            return self.check_company_registration(criteria_text)
 
         if any(k in text for k in ["blacklist", "debar", "debarred", "blacklisted"]):
             return self.check_blacklisting(criteria_text)
@@ -607,11 +603,11 @@ class NascentChecker:
 
     def _extract_amount_cr(self, text: str) -> Optional[float]:
         # Crore patterns
-        m = re.search(r'(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(?:crore|cr\.?|crores)', text, re.IGNORECASE)
+        m = re.search(r'(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(?:crores?\b|cr\b\.?)', text, re.IGNORECASE)
         if m:
             return float(m.group(1))
         # Lakh patterns
-        m = re.search(r'(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(?:lakh|lakhs|l\.?)', text, re.IGNORECASE)
+        m = re.search(r'(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(?:lakhs?\b|lacs?\b|l\b\.?)', text, re.IGNORECASE)
         if m:
             return float(m.group(1)) / 100
         # Raw Rs. amount (> 1 Cr threshold)

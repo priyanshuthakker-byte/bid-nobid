@@ -38,7 +38,6 @@ BUILTIN_GUIDELINES = [
             "Rule 173: Bid security / EMD to be prescribed in RFP",
             "Rule 174: Experience criteria should be proportionate to procurement value",
             "Similar work experience: both single and cumulative should be considered",
-            "Turnover criterion: should not exceed 3 times the estimated value",
         ],
         "authority": "Ministry of Finance, Department of Expenditure",
         "cite_as": "General Financial Rules (GFR) 2017, Rule [X]",

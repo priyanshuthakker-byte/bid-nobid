@@ -48,6 +48,10 @@ body.light-mode{
 .nav-section{font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1.5px;padding:10px 10px 4px;font-weight:600}
 .nav-btn{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:none;color:var(--text2);padding:7px 10px;cursor:pointer;border-radius:var(--radius);font-size:12.5px;font-family:var(--font);transition:all .15s;position:relative}
 .nav-btn:hover{background:var(--bg3);color:var(--text)}
+.sk-tile{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg3)}
+.sk-tile p{font-size:11.5px;color:var(--text2);margin:6px 0 8px;line-height:1.45}
+.sk-row{display:flex;gap:10px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--border);cursor:pointer}
+.sk-row:hover{background:var(--bg3)} .sk-row.sel{background:var(--blue-glow)}
 .nav-btn.active{background:var(--blue-glow);color:var(--blue);border:1px solid rgba(59,130,246,.2)}
 .nav-btn.active::before{content:'';position:absolute;left:0;top:20%;height:60%;width:2px;background:var(--blue);border-radius:0 2px 2px 0}
 .nav-icon{font-size:14px;width:18px;text-align:center;flex-shrink:0}
@@ -468,6 +472,7 @@ select option{background:var(--bg2)}
   <button class="nav-btn" onclick="showPage('boq')"><span class="nav-icon">💰</span>BOQ / Costing</button>
 
   <div class="nav-section">Bid Documents</div>
+  <button class="nav-btn" onclick="showPage('skills')"><span class="nav-icon">🧠</span>Bid Skills</button>
   <button class="nav-btn" onclick="showPage('documents')"><span class="nav-icon">📄</span>Generate Docs</button>
   <button class="nav-btn" onclick="showPage('doc-editor')"><span class="nav-icon">✏️</span>Doc Editor</button>
   <button class="nav-btn" onclick="showPage('assistant')"><span class="nav-icon">💬</span>Bid Assistant</button>
@@ -505,10 +510,6 @@ select option{background:var(--bg2)}
   <div id="nav-footer">
     <div class="status-row"><span class="dot dot-gray" id="drive-dot"></span><span id="drive-label">Drive: checking...</span></div>
     <div class="status-row"><span class="dot dot-gray" id="ai-dot"></span><span id="ai-label">AI: checking...</span></div>
-    <div class="status-row" style="cursor:pointer" onclick="showPage('settings')" title="T247 Connection">
-      <span class="dot dot-gray" id="t247-nav-dot"></span>
-      <span id="t247-side-status" style="font-size:11px;color:var(--text3)">T247: checking...</span>
-    </div>
     <div style="font-size:10px;color:var(--text3);margin-top:6px;font-family:var(--mono)" id="api-quota">—</div>
     <div id="token-meter" style="margin-top:8px;display:none">
       <div style="font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px">Gemini Quota</div>
@@ -543,11 +544,8 @@ select option{background:var(--bg2)}
   <div class="topbar">
     <h1>Dashboard</h1>
     <div class="topbar-actions">
-      <button class="btn btn-primary btn-sm" id="t247-fetch-btn" onclick="autoFetchT247()">⚡ Fetch T247</button>
-      <button class="btn btn-ghost btn-sm" id="t247-retry-btn" onclick="retryT247Sync()">↺ Retry Sync</button>
       <button class="btn btn-ghost btn-sm" id="digest-btn" onclick="generateDailyDigest()">📰 Daily Digest</button>
-      <span id="t247-sync-pill" class="badge badge-REVIEW" title="Tender247 sync status">Sync: idle</span>
-      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('xl-file').click()">📥 Excel</button>
+      <button class="btn btn-ghost btn-sm" onclick="document.getElementById('xl-file').click()" title="Upload a Tender247 / GeM / any portal Excel export">📥 Import Excel</button>
       <input type="file" id="xl-file" accept=".xlsx,.xls" style="display:none" onchange="importExcel(this)">
       <button class="btn btn-ghost btn-sm" onclick="syncDrive()">☁ Sync</button>
       <button class="btn btn-ghost btn-sm" onclick="exportTenders()">⬇ Export</button>
@@ -664,7 +662,6 @@ select option{background:var(--bg2)}
       <input id="dash-search" placeholder="Search by T247 ID, brief, org, location, ref no..." oninput="renderDash()">
     </div>
     <div id="dash-count" style="font-size:11px;color:var(--text3);margin-bottom:8px"></div>
-    <div id="dash-sync-meta" style="font-size:11px;color:var(--text3);margin-bottom:6px"></div>
     <div id="dash-ops-meta" style="font-size:11px;color:var(--text3);margin-bottom:8px"></div>
     <!-- Filter + Page controls -->
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
@@ -1351,8 +1348,8 @@ select option{background:var(--bg2)}
         <div style="grid-column:1/-1"><label>Registered Address</label><textarea id="prof-address" rows="2" placeholder="Full registered address"></textarea></div>
         <div><label>City</label><input id="prof-city" placeholder="Ahmedabad"></div>
         <div><label>State</label><input id="prof-state" placeholder="Gujarat"></div>
-        <div><label>PIN Code</label><input id="prof-pin" placeholder="380015"></div>
-        <div><label>Phone</label><input id="prof-phone" placeholder="+91-79-40200400"></div>
+        <div><label>PIN Code</label><input id="prof-pin" placeholder="380051"></div>
+        <div><label>Phone</label><input id="prof-phone" placeholder="+91-79-40321200"></div>
         <div><label>Email</label><input id="prof-email" placeholder="info@nascentinfo.com"></div>
         <div><label>Tender Email</label><input id="prof-tender-email" placeholder="nascent.tender@nascentinfo.com"></div>
         <div><label>Website</label><input id="prof-website" placeholder="www.nascentinfo.com"></div>
@@ -1409,7 +1406,7 @@ select option{background:var(--bg2)}
         <div class="card-title">👥 Employee Strength</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
           <div><label>Total (Listed)</label><input id="prof-emp-total" type="number" placeholder="66"></div>
-          <div><label>Total (Confirmed)</label><input id="prof-emp-confirmed" type="number" placeholder="67"></div>
+          <div><label>Total (Confirmed)</label><input id="prof-emp-confirmed" type="number" placeholder="52"></div>
           <div><label>GIS Staff</label><input id="prof-emp-gis" type="number" placeholder="11"></div>
           <div><label>IT / Dev Staff</label><input id="prof-emp-it" type="number" placeholder="21"></div>
           <div style="grid-column:1/-1"><label>EPF Registered</label>
@@ -1448,7 +1445,7 @@ select option{background:var(--bg2)}
         <div><label>Bank Name</label><input id="prof-bank-name" placeholder="State Bank of India"></div>
         <div><label>Branch Name</label><input id="prof-bank-branch" placeholder="SG Highway Branch, Ahmedabad"></div>
         <div><label>Account Number</label><input id="prof-bank-acc" placeholder="XXXXXXXXXXXXXXX"></div>
-        <div><label>IFSC Code</label><input id="prof-bank-ifsc" placeholder="SBIN0001234"></div>
+        <div><label>IFSC Code</label><input id="prof-bank-ifsc" placeholder="IFSC"></div>
         <div><label>Account Type</label><select id="prof-bank-type" style="width:100%"><option>Current</option><option>Savings</option><option>OD / CC</option></select></div>
         <div><label>MICR Code</label><input id="prof-bank-micr" placeholder="380002001"></div>
         <div style="grid-column:1/-1"><label>Bank Full Address</label><textarea id="prof-bank-addr" rows="2" placeholder="Complete bank branch address"></textarea></div>
@@ -1501,6 +1498,44 @@ select option{background:var(--bg2)}
 </div>
 
 <!-- ═══ SETTINGS ═══ -->
+<div id="page-skills" class="page">
+  <div class="topbar">
+    <h1>Bid Skills</h1>
+    <div class="topbar-actions">
+      <button class="btn btn-ghost btn-sm" onclick="window.location.href='/skills/excel/register'">⬇ Tender Register (Excel)</button>
+      <button class="btn btn-ghost btn-sm" onclick="window.location.href='/skills/excel/bnb-tracker'">⬇ BNB-Status Rows (Excel)</button>
+    </div>
+  </div>
+  <div class="page-body">
+    <div class="card" style="margin-bottom:12px">
+      <div class="card-title">1. Pick a tender</div>
+      <p style="font-size:12px;color:var(--text2);margin:0 0 8px">Tenders analysed on <b>Analyse Tender</b> appear here. The skills read the full RFP text saved at analysis time — upload the RFP + all corrigenda there first.</p>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input id="sk-search" placeholder="Search by T247 ID, tender no., title or authority" style="flex:1" oninput="clearTimeout(window._skT);window._skT=setTimeout(loadSkillTenders,300)">
+        <button class="btn btn-ghost btn-sm" onclick="loadSkillTenders()">↺</button>
+      </div>
+      <div id="sk-list" style="margin-top:10px;max-height:260px;overflow:auto;font-size:12.5px"></div>
+      <div id="sk-selected" style="margin-top:10px;font-size:12.5px;color:var(--text2)">No tender selected.</div>
+    </div>
+    <div class="card" style="margin-bottom:12px">
+      <div class="card-title">2. Run a skill</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+        <div class="sk-tile"><b>Bid / No-Bid Form</b><p>Your house format: client-only banner, RFP PQ / TQ tables word-for-word, CONDITIONAL while pre-bid is open, tracker row after the signature.</p><button class="btn btn-primary btn-sm" onclick="runSkill('bnb')">Build form</button></div>
+        <div class="sk-tile"><b>Pre-Bid Query Letter</b><p>FINAL letter only: RFP's own format, one table, no colours, no guideline lines, no signature. Aims at eligibility + full marks; consortium scan.</p><button class="btn btn-primary btn-sm" onclick="runSkill('prebid')">Write letter</button></div>
+        <div class="sk-tile"><b>Forms &amp; Annexures</b><p>Every RFP format in order, filled with verified Nascent data; signatures / notary as highlighted to-fill marks; submission checklist.</p><button class="btn btn-primary btn-sm" onclick="runSkill('forms')">Build forms</button></div>
+        <div class="sk-tile"><b>Technical Proposal</b><p>Written to the RFP's marks: criterion callouts, approach steps, proof, Gantt, team, compliance matrix + internal TQ self-score.</p><button class="btn btn-primary btn-sm" onclick="runSkill('proposal')">Write proposal</button></div>
+        <div class="sk-tile"><b>Final Check (read-only)</b><p>Upload the finished bid package (PDF / Word / Excel / ZIP). Two-pass review, automatic checks and submission proof (SHA-256).</p>
+          <input type="file" id="sk-pack" multiple accept=".pdf,.docx,.doc,.xlsx,.xls,.zip" style="font-size:11px;margin-bottom:6px">
+          <button class="btn btn-primary btn-sm" onclick="runFinalCheck()">Check package</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">3. Results</div>
+      <div id="sk-results" style="font-size:12.5px"><div style="color:var(--text3)">Nothing yet.</div></div>
+    </div>
+  </div>
+</div>
+
 <div id="page-settings" class="page">
   <div class="topbar"><h1>Settings</h1></div>
   <div class="page-body">
@@ -1543,53 +1578,7 @@ select option{background:var(--bg2)}
         </div>
       </div>
       <div class="card">
-        <div class="card-title">T247 Connection
-          <span id="t247-conn-badge" class="badge badge-REVIEW" style="font-size:11px">Checking...</span>
-        </div>
-        <!-- Connection Status Bar -->
-        <div id="t247-status-bar" style="padding:10px 14px;border-radius:8px;background:var(--bg4);margin-bottom:14px;font-size:12.5px;color:var(--text2);border-left:3px solid var(--border2)" id="t247-status-bar">
-          Checking connection...
-        </div>
-        <!-- Email + Password -->
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-          <div>
-            <label>T247 Email</label>
-            <input type="email" id="t247-email-input" placeholder="your@email.com" autocomplete="username">
-          </div>
-          <div>
-            <label>T247 Password</label>
-            <input type="password" id="t247-password-input" placeholder="Your T247 password" autocomplete="current-password">
-          </div>
-        </div>
-        <p style="font-size:11px;color:var(--text3);margin-top:8px;line-height:1.5">
-          Enter your <b>tender247.com</b> login credentials once. The app will auto-login and keep the token fresh — no DevTools, no manual paste ever.
-        </p>
-        <div style="display:flex;gap:8px;margin-top:12px">
-          <button class="btn btn-primary" id="t247-connect-btn" onclick="connectT247()">⚡ Connect to T247</button>
-          <button class="btn btn-ghost" onclick="loadT247ConnectionStatus()">↺ Refresh Status</button>
-        </div>
-        <div id="t247-connect-result" style="font-size:12px;margin-top:10px"></div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
-        <div class="card-title" style="margin-bottom:8px">Sync Settings</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end">
-          <div>
-            <label>Auto Sync</label>
-            <select id="t247-auto-sync-enabled">
-              <option value="true">Enabled</option>
-              <option value="false">Disabled</option>
-            </select>
-          </div>
-          <div>
-            <label>Interval (minutes)</label>
-            <input type="number" id="t247-auto-sync-minutes" min="15" max="720" step="5" placeholder="180">
-          </div>
-        </div>
-        <div style="display:flex;gap:8px;margin-top:10px">
-          <button class="btn btn-primary btn-sm" onclick="saveSyncSettings()">Save Sync Settings</button>
-          <button class="btn btn-ghost btn-sm" onclick="loadT247SyncStatus()">Refresh Status</button>
-        </div>
-        <div id="t247-sync-settings-status" style="font-size:12px;color:var(--text2);margin-top:8px"></div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
+        <div class="card-title">Automation</div>
         <div class="card-title" style="margin-bottom:8px">Daily Digest Automation</div>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end">
           <div>
@@ -1743,7 +1732,7 @@ select option{background:var(--bg2)}
   </div>
   <div class="page-body">
     <div style="padding:10px 14px;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.2);border-radius:6px;margin-bottom:12px;font-size:11px;color:#fca5a5">
-      ⚠ <strong>POA EXPIRES 31-Mar-2026</strong> — Check renewal before signing any EMD instruments or bid documents.
+      ⚠ <strong>Signatory check</strong> — prepare a bid-specific POA / Board Resolution when the RFP asks for one before signing EMD instruments.
     </div>
     <div id="emd-stats" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px"></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
@@ -1764,7 +1753,7 @@ select option{background:var(--bg2)}
     <div style="margin-top:16px;padding:12px 14px;background:var(--bg2);border:1px solid var(--border);border-radius:6px">
       <div style="font-size:11px;font-weight:700;color:var(--text3);margin-bottom:6px">MSME EMD Rules</div>
       <div style="font-size:11px;color:var(--text3);line-height:1.8">
-        • Nascent is MSME (UDYAM-GJ-01-0007420) — exempt from EMD under PPP-MSME Gazette SR.No.462/2012<br>
+        • Nascent is MSME (Udyam number in Company Profile) — EMD exemption applies to MSEs where the RFP allows it<br>
         • Attach EMD Exemption Letter on company letterhead signed by authorised signatory with each bid<br>
         • Where BG required: validity = Bid validity + 60 days · only scheduled bank · not cooperative<br>
         • EMD refund follow-up: within 15 days of L1 announcement for non-L1 bidders
@@ -1960,12 +1949,12 @@ select option{background:var(--bg2)}
     <div class="card">
       <div class="card-title">Indian Procurement Compliance Checklist</div>
       <div style="display:grid;gap:8px;font-size:12.5px">
-        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>MSME Udyam Registration (UDYAM-GJ-01-0007420) — Active</span></div>
+        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>MSME Udyam Registration — Active (number in Company Profile)</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>CMMI Level 3 V2.0 — Active till Dec 2026</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>ISO 9001:2015 — Active till Sep 2028</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>ISO 27001:2022 — Active till Sep 2028</span></div>
-        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>GST Registration (24AACCN3670J1ZG) — Active</span></div>
-        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--amber)">!</span><span>POA — Hitesh Patel expires 31-Mar-2026 — Renew before bidding</span></div>
+        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--green)">✓</span><span>GST Registration — Active</span></div>
+        <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--amber)">!</span><span>POA / Board Resolution — bid-specific POA when the RFP asks</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--amber)">!</span><span>Annual Udyam Self-Declaration — Required by 31-Mar each year</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)"><span style="color:var(--amber)">!</span><span>CA Solvency Certificate — Renew annually with financials</span></div>
         <div style="display:flex;gap:10px;align-items:center;padding:8px 0"><span style="color:var(--text3)">○</span><span>CERT-IN Empanelment — Not registered (conditional requirement for some tenders)</span></div>
@@ -1981,7 +1970,7 @@ select option{background:var(--bg2)}
   </div>
   <div class="page-body">
     <div class="alert-bar blue" style="margin-bottom:14px">
-      T247 auto-syncs every 3 hrs. All other portals — download Excel/CSV and import via Dashboard → Import Excel for instant classification.
+      All portals (Tender247, GeM, CPPP, state portals) — download Excel/CSV and import via Dashboard → Import Excel for instant classification.
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px">
       <button class="btn btn-ghost btn-sm portal-flt active" onclick="portalFilter('all',this)">All</button>
@@ -2273,7 +2262,8 @@ function showPage(name, opts) {
   if (name === 'boq') populateBOQSelect();
   if (name === 'corrigendum') loadCorrigendum();
   if (name === 'calendar') loadCalendar();
-  if (name === 'settings') { loadSettings(); loadT247ConnectionStatus(); _startUsageMeterAutoRefresh(); }
+  if (name === 'skills') { loadSkillTenders(); }
+  if (name === 'settings') { loadSettings(); _startUsageMeterAutoRefresh(); }
   if (name === 'profile') loadProfile();
   if (name === 'doc-editor') populateEditorSelect();
   if (name === 'assistant') { updateAssistantContext(); checkAssistantMode(); }
@@ -3848,15 +3838,17 @@ function buildDocPreview(td, verdict) {
   // 6. Nascent Company Profile vs Tender
   html += '<h2>6. Nascent Company Profile vs Tender</h2>';
   html += '<table><tr><th>Parameter</th><th>Nascent Capability</th></tr>';
+  var _np = window._NP || {}; var _c = _np.company || {}; var _f = _np.finance || {}; var _e = _np.employees || {};
+  var _ty = Object.keys(_f.turnover_by_year || {}).sort();
   [
-    ['Avg Turnover (3yr)', 'Rs. 17.18 Cr'],
-    ['Net Worth', 'Rs. 26.09 Cr'],
-    ['MSME Status', 'UDYAM-GJ-01-0007420 (EMD exemption eligible)'],
+    ['Avg Turnover (3yr)', 'Rs. ' + (_f.avg_turnover_last_3_fy || '—') + ' Cr (' + _ty.slice(-3).join(', ') + ')'],
+    ['Net Worth', 'Rs. ' + (_f.net_worth_cr || '—') + ' Cr'],
+    ['MSME Status', (_c.udyam || '—') + ' (EMD exemption where RFP allows MSEs)'],
     ['CMMI', 'CMMI V2.0 Level 3 — valid till 19-Dec-2026'],
-    ['ISO', 'ISO 9001:2015 | ISO 27001:2022 | ISO 20000-1:2018 (valid till Sep-2028)'],
-    ['GIS/IT Projects', 'AMC, JuMC, VMC, KVIC, PCSCL, TCGL, BMC, NSO, NP Lalganj — 9 major govt projects'],
-    ['Employees', '67 total: 11 GIS | 21 IT/Dev | QA, PM, BA, Support'],
-    ['Company Age', 'Private Ltd. since 2006 — 19 years in operation'],
+    ['ISO', 'ISO 9001:2015 | ISO 27001:2022 | ISO 20000-1:2018'],
+    ['GIS/IT Projects', (_np.projects || []).map(function(p){ return p.client; }).join(', ') || '—'],
+    ['Employees', (_e.total_confirmed || '—') + ' on rolls (' + (_e.as_on || '') + ')'],
+    ['Company Age', 'Incorporated ' + (_c.incorporated || '') ],
   ].forEach(([k, val]) => {
     html += '<tr><td>' + k + '</td><td>' + val + '</td></tr>';
   });
@@ -4765,86 +4757,8 @@ async function importExcel(input) {
 }
 
 // ────────────────────────────────────────────
-// T247 AUTO-FETCH
+// (Tender247 auto-fetch removed — import Excel manually)
 // ────────────────────────────────────────────
-async function autoFetchT247() {
-  var btn = document.getElementById('t247-fetch-btn');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Fetching...'; }
-  showLoading('Connecting to Tender247 and downloading latest tenders...');
-  try {
-    var r = await fetch('/fetch-t247-excel', { method: 'POST' });
-    var d = await r.json();
-    hideLoading();
-    if (btn) { btn.disabled = false; btn.textContent = '⚡ Fetch T247'; }
-    if (d.status === 'success') {
-      toast('✅ T247 fetched: ' + d.total + ' tenders (' + d.added + ' new, ' + d.updated + ' updated)', 'success');
-      await loadDashboard();
-      await loadT247SyncStatus();
-    } else {
-      var msg = d.detail || d.message || 'Fetch failed';
-      toast('❌ ' + msg, 'error');
-      await loadT247SyncStatus();
-    }
-  } catch(e) {
-    hideLoading();
-    if (btn) { btn.disabled = false; btn.textContent = '⚡ Fetch T247'; }
-    toast('T247 error: ' + e.message, 'error');
-    await loadT247SyncStatus();
-  }
-}
-
-async function retryT247Sync() {
-  var btn = document.getElementById('t247-retry-btn');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Retrying...'; }
-  try {
-    var r = await fetch('/fetch-t247-excel/retry', { method: 'POST' });
-    var d = await r.json();
-    if (d.status === 'success') {
-      toast('✅ Sync retry completed: ' + d.total + ' tenders', 'success');
-      await loadDashboard();
-    } else {
-      toast('❌ Retry failed: ' + (d.detail || d.message || 'Unknown'), 'error');
-    }
-  } catch(e) {
-    toast('Retry error: ' + e.message, 'error');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '↺ Retry Sync'; }
-    await loadT247SyncStatus();
-    await loadOpsDailyReport();
-  }
-}
-
-async function loadT247SyncStatus() {
-  var el = document.getElementById('t247-sync-pill');
-  var meta = document.getElementById('dash-sync-meta');
-  if (!el) return;
-  try {
-    var r = await fetch('/t247-sync-status');
-    var d = await r.json();
-    if (d.last_status === 'success') {
-      el.className = 'badge badge-BID';
-      el.textContent = 'Sync: ok (' + (d.last_added || 0) + '/' + (d.last_updated || 0) + ')';
-      el.title = 'Auto: ' + (d.auto_sync_enabled ? 'ON' : 'OFF') + ' | Every ' + d.auto_sync_minutes + 'm';
-      if (meta) meta.textContent = 'Last sync: ' + (d.last_run_at ? new Date(d.last_run_at).toLocaleString() : '—') + ' | Next run: every ' + d.auto_sync_minutes + 'm';
-    } else if (d.last_status === 'error') {
-      el.className = 'badge badge-NO-BID';
-      el.textContent = 'Sync: error';
-      el.title = d.last_message || 'Last sync failed';
-      if (meta) meta.textContent = 'Last sync error: ' + (d.last_message || 'Unknown error');
-    } else {
-      el.className = 'badge badge-REVIEW';
-      el.textContent = 'Sync: idle';
-      el.title = 'Auto: ' + (d.auto_sync_enabled ? 'ON' : 'OFF') + ' | Every ' + d.auto_sync_minutes + 'm';
-      if (meta) meta.textContent = 'Sync idle | Auto: ' + (d.auto_sync_enabled ? 'ON' : 'OFF') + ' | Every ' + d.auto_sync_minutes + 'm';
-    }
-  } catch(e) {
-    el.className = 'badge badge-REVIEW';
-    el.textContent = 'Sync: unknown';
-    el.title = 'Sync status unavailable';
-    if (meta) meta.textContent = 'Sync status unavailable';
-  }
-}
-
 async function loadOpsDailyReport() {
   var el = document.getElementById('dash-ops-meta');
   if (!el) return;
@@ -5164,7 +5078,92 @@ async function syncDrive() {
 }
 
 async function exportTenders() {
-  window.location.href = '/export-tenders';
+  window.location.href = '/skills/excel/register';
+}
+
+// ────────────────────────────────────────────
+// BID SKILLS
+// ────────────────────────────────────────────
+var _skTid = '';
+function _h(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+async function loadSkillTenders() {
+  var box = document.getElementById('sk-list'); if (!box) return;
+  var q = (document.getElementById('sk-search') || {}).value || '';
+  box.innerHTML = '<div style="color:var(--text3)">Loading…</div>';
+  try {
+    var r = await fetch('/skills/tenders?q=' + encodeURIComponent(q)); var d = await r.json();
+    if (!d.tenders.length) { box.innerHTML = '<div style="color:var(--text3)">No analysed tenders yet — run Analyse Tender first.</div>'; return; }
+    box.innerHTML = d.tenders.map(function(t){
+      return '<div class="sk-row' + (t.t247_id === _skTid ? ' sel' : '') + '" data-tid="' + _h(t.t247_id) + '" onclick="selectSkillTender(this.dataset.tid)">' +
+        '<span class="badge badge-' + _h(t.verdict || 'REVIEW') + '">' + _h(t.verdict || 'REVIEW') + '</span>' +
+        '<span style="font-family:var(--mono);font-size:11px">' + _h(t.t247_id) + '</span>' +
+        '<span style="flex:1">' + _h(t.title) + '<br><span style="color:var(--text3);font-size:11px">' + _h(t.org) + ' · ' + _h(t.tender_no) + ' · due ' + _h(t.deadline) + '</span></span>' +
+        (t.has_full_text ? '' : '<span title="Full RFP text not saved — re-upload on Analyse" style="color:var(--amber)">⚠ no full text</span>') +
+        (t.has_bnb ? '<span style="color:var(--green)" title="Bid/No-Bid form built">✓ BNB</span>' : '') + '</div>';
+    }).join('');
+  } catch(e) { box.innerHTML = '<div style="color:var(--red)">' + _h(e.message) + '</div>'; }
+}
+function selectSkillTender(tid) {
+  _skTid = tid;
+  document.querySelectorAll('.sk-row').forEach(function(r){ r.classList.toggle('sel', r.dataset.tid === tid); });
+  document.getElementById('sk-selected').innerHTML = 'Selected: <b>' + _h(tid) + '</b>';
+}
+var _SK_NAMES = {bnb: 'Bid/No-Bid Form', prebid: 'Pre-Bid Query Letter', forms: 'Forms & Annexures', proposal: 'Technical Proposal', 'final-check': 'Final Check'};
+function _skCard(job, name) {
+  var res = document.getElementById('sk-results');
+  if (res.firstElementChild && res.firstElementChild.textContent === 'Nothing yet.') res.innerHTML = '';
+  var el = document.createElement('div'); el.id = 'skjob-' + job;
+  el.style.cssText = 'border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px';
+  el.innerHTML = '<b>' + _h(_SK_NAMES[name] || name) + '</b> — ' + _h(_skTid) + '<div class="sk-prog" style="color:var(--text2);margin-top:4px">Starting…</div>';
+  res.insertBefore(el, res.firstChild); return el;
+}
+async function _skPoll(job, name) {
+  var el = document.getElementById('skjob-' + job) || _skCard(job, name);
+  var prog = el.querySelector('.sk-prog');
+  for (var i = 0; i < 400; i++) {
+    await new Promise(function(r){ setTimeout(r, 3000); });
+    try {
+      var r = await fetch('/skills/status/' + job); var d = await r.json();
+      if (d.status === 'running') { prog.textContent = d.progress || 'Working…'; continue; }
+      if (d.status === 'error') { prog.innerHTML = '<span style="color:var(--red)">✗ ' + _h(d.error || d.detail || 'Failed') + '</span>'; toast('✗ ' + (_SK_NAMES[name] || name) + ' failed', 'error'); return; }
+      var res = d.result || {}; var sm = res.summary || {}; var lines = [];
+      if (sm.verdict) lines.push('Verdict: <b>' + _h(sm.verdict) + '</b>');
+      if (sm.used_ai === false) lines.push('<span style="color:var(--amber)">AI was unavailable — built from the rule-based analysis; check every row.</span>');
+      if (sm.queries) lines.push(_h(sm.queries) + ' queries');
+      if (sm.annexures) lines.push(_h(sm.annexures) + ' annexures · ' + _h(sm.to_fill || 0) + ' to-fill marks');
+      if (sm.score) lines.push('TQ self-score: ' + _h(sm.score.secured) + ' / ' + _h(sm.score.total) + ' secured · ' + _h(sm.score.at_risk) + ' at risk');
+      if (sm.banned_words && sm.banned_words.length) lines.push('<span style="color:var(--amber)">Marketing words to replace: ' + _h(sm.banned_words.join(', ')) + '</span>');
+      if (sm.days_left != null) lines.push(_h(sm.days_left) + ' days left');
+      if (sm.blockers && sm.blockers.length) lines.push('<span style="color:var(--red)">Blockers: ' + sm.blockers.map(_h).join(' · ') + '</span>');
+      if (sm.confirm_items && sm.confirm_items.length) lines.push('<span style="color:var(--amber)">CONFIRM: ' + sm.confirm_items.map(_h).join(' · ') + '</span>');
+      if (sm.lint) lines.push('Quality check: <b>' + _h(sm.lint.verdict) + '</b>' + ((sm.lint.errors || []).length ? ' — ' + sm.lint.errors.map(_h).join(' · ') : ''));
+      var links = (res.files || []).map(function(f, idx){ return '<a class="btn btn-primary btn-sm" style="margin:6px 6px 0 0" href="/skills/file/' + encodeURIComponent(job) + '/' + idx + '">⬇ ' + _h(f.filename) + '</a>'; }).join('');
+      prog.innerHTML = '<span style="color:var(--green)">✓ Done</span><br>' + lines.join('<br>') + '<div>' + links + '</div>';
+      toast('✓ ' + (_SK_NAMES[name] || name) + ' ready', 'success');
+      loadSkillTenders(); return;
+    } catch(e) { prog.textContent = 'Waiting for server… (' + e.message + ')'; }
+  }
+}
+async function runSkill(name) {
+  if (!_skTid) { toast('Pick a tender first', 'error'); return; }
+  try {
+    var r = await fetch('/skills/' + name + '/' + encodeURIComponent(_skTid), {method: 'POST'});
+    var d = await r.json();
+    if (!r.ok) { toast(d.detail || 'Could not start', 'error'); return; }
+    _skCard(d.job_id, name); _skPoll(d.job_id, name);
+  } catch(e) { toast('Error: ' + e.message, 'error'); }
+}
+async function runFinalCheck() {
+  if (!_skTid) { toast('Pick the tender (RFP) first', 'error'); return; }
+  var inp = document.getElementById('sk-pack');
+  if (!inp.files.length) { toast('Choose the bid package files', 'error'); return; }
+  var fd = new FormData(); for (var i = 0; i < inp.files.length; i++) fd.append('files', inp.files[i]);
+  try {
+    var r = await fetch('/skills/final-check/' + encodeURIComponent(_skTid), {method: 'POST', body: fd});
+    var d = await r.json();
+    if (!r.ok) { toast(d.detail || 'Could not start', 'error'); return; }
+    _skCard(d.job_id, 'final-check'); _skPoll(d.job_id, 'final-check');
+  } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 
 async function reclassifyAll() {
@@ -5458,7 +5457,7 @@ async function loadProfile() {
     // ── Company fields ──
     _pset('prof-name', co.name); _pset('prof-short', co.short_name || co.alias);
     _pset('prof-legal-status', co.legal_status);
-    _pset('prof-incorporated', co.year_of_incorporation || co.incorporated);
+    _pset('prof-incorporated', co.incorporated || co.year_of_incorporation);
     _pset('prof-cin', co.cin); _pset('prof-pan', co.pan);
     _pset('prof-gst', co.gstin || co.gst); _pset('prof-udyam', co.udyam || co.msme_udyam);
     _pset('prof-msme-type', co.msme_type || (co.msme ? 'MSME' : ''));
@@ -5688,7 +5687,7 @@ async function saveProfile() {
 
   _profileData.company = Object.assign(_profileData.company || {}, {
     name: gv('prof-name'), short_name: gv('prof-short'), alias: gv('prof-short'),
-    legal_status: gv('prof-legal-status'), year_of_incorporation: gv('prof-incorporated'), incorporated: gv('prof-incorporated'),
+    legal_status: gv('prof-legal-status'), year_of_incorporation: ((gv('prof-incorporated').match(/\d{4}/) || [''])[0]) || (_profileData.company || {}).year_of_incorporation, incorporated: (/[-\/]/.test(gv('prof-incorporated')) ? gv('prof-incorporated') : (_profileData.company || {}).incorporated),
     cin: gv('prof-cin'), pan: gv('prof-pan'), gstin: gv('prof-gst'),
     msme_udyam: gv('prof-udyam'), udyam: gv('prof-udyam'), msme_type: gv('prof-msme-type'),
     gem_seller_id: gv('prof-gem-id'), gem_id: gv('prof-gem-id'),
@@ -5712,6 +5711,7 @@ async function saveProfile() {
     email: gv('prof-as-email'), mobile: gv('prof-as-mobile'), poa_validity: gv('prof-as-poa'),
   });
   _profileData.company.authorised_signatory = asName + (asDesg ? ', ' + asDesg : '');
+  _profileData.company.signatory = Object.assign(_profileData.company.signatory || {}, {name: asName, designation: asDesg, email: gv('prof-as-email') || (_profileData.company.signatory || {}).email, mobile: gv('prof-as-mobile') || (_profileData.company.signatory || {}).mobile});
 
   // Finance — preserve turnover_by_year (updated inline)
   var prevFin = _profileData.finance || {};
@@ -5819,10 +5819,6 @@ async function loadSettings() {
         if (el) el.placeholder = keys[i] ? '●●●●' + keys[i].slice(-4) : 'AIza...';
       });
       document.getElementById('sys-keys').textContent = d.total_keys + ' key' + (d.total_keys !== 1 ? 's' : '') + (d.ai_active ? ' ✅' : ' ❌');
-      var en = document.getElementById('t247-auto-sync-enabled');
-      var mins = document.getElementById('t247-auto-sync-minutes');
-      if (en) en.value = String(d.t247_auto_sync_enabled !== false);
-      if (mins) mins.value = String(d.t247_auto_sync_minutes || 180);
       var de = document.getElementById('digest-enabled');
       var dh = document.getElementById('digest-hour');
       var dm = document.getElementById('digest-minute');
@@ -5841,7 +5837,6 @@ async function loadSettings() {
 
   var tok = getAdminToken();
   if (tok) document.getElementById('admin-token-status').textContent = 'Token stored in browser (ends …' + tok.slice(-4) + ')';
-  try { await loadT247SyncStatus(); } catch(e) {}
 }
 
 async function saveKeys() {
@@ -5981,155 +5976,6 @@ async function testAI() {
   } catch(e) { document.getElementById('ai-test-result').textContent = '❌ ' + e.message; }
 }
 
-function _decodeJwtPayload(token) {
-  try {
-    var raw = token.replace(/^Bearer\s+/i, '').split('.')[1];
-    raw = raw.replace(/-/g,'+').replace(/_/g,'/');
-    while (raw.length % 4) raw += '=';
-    return JSON.parse(atob(raw));
-  } catch(e) { return null; }
-}
-
-document.addEventListener('DOMContentLoaded', function() {
-  var inp = document.getElementById('t247-token-input');
-  if (inp) inp.addEventListener('input', function() {
-    var p = _decodeJwtPayload(this.value.trim());
-    var dec = document.getElementById('t247-token-decoded');
-    if (!p || !dec) return;
-    var exp = p.exp ? new Date(p.exp * 1000) : null;
-    var now = Date.now() / 1000;
-    var valid = p.exp && p.exp > now;
-    var remaining = p.exp ? Math.round((p.exp - now) / 3600 * 10) / 10 : 0;
-    dec.style.display = 'block';
-    dec.style.color = valid ? 'var(--green)' : 'var(--red)';
-    dec.innerHTML =
-      '👤 ' + (p.bidder_name || p.PersonName || 'Unknown') +
-      ' &nbsp;|&nbsp; 🆔 User: ' + (p.UserId || '?') +
-      ' &nbsp;|&nbsp; ⏱ ' + (valid ? remaining + 'h remaining' : '❌ EXPIRED') +
-      (exp ? ' (expires ' + exp.toLocaleString('en-IN') + ')' : '');
-  });
-});
-
-async function connectT247() {
-  var email = (document.getElementById('t247-email-input').value || '').trim();
-  var password = (document.getElementById('t247-password-input').value || '').trim();
-  var resultEl = document.getElementById('t247-connect-result');
-  var btn = document.getElementById('t247-connect-btn');
-  if (!email || !password) { toast('Enter email and password', 'error'); return; }
-  btn.disabled = true; btn.textContent = '⏳ Connecting...';
-  resultEl.textContent = 'Connecting to Tender247...';
-  resultEl.style.color = 'var(--text3)';
-  try {
-    var r = await fetch('/t247/connect', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({email: email, password: password})
-    });
-    var d = await r.json();
-    if (r.ok && d.status === 'connected') {
-      resultEl.style.color = 'var(--green)';
-      resultEl.textContent = '✅ ' + d.message + (d.email ? ' | ' + d.email : '');
-      toast('✅ T247 Connected!', 'success');
-      loadT247ConnectionStatus();
-      loadT247SyncStatus();
-    } else {
-      resultEl.style.color = 'var(--red)';
-      resultEl.textContent = '❌ ' + (d.detail || d.message || 'Connection failed. Check credentials.');
-      toast('T247 connection failed', 'error');
-    }
-  } catch(e) {
-    resultEl.style.color = 'var(--red)';
-    resultEl.textContent = '❌ Error: ' + e.message;
-    toast('Error: ' + e.message, 'error');
-  } finally {
-    btn.disabled = false; btn.textContent = '⚡ Connect to T247';
-  }
-}
-
-async function loadT247ConnectionStatus() {
-  try {
-    var r = await fetch('/t247/connection-status');
-    var d = await r.json();
-    var badge = document.getElementById('t247-conn-badge');
-    var bar = document.getElementById('t247-status-bar');
-    var sideT247 = document.getElementById('t247-side-status');
-
-    if (d.status === 'connected') {
-      if (badge) { badge.className = 'badge badge-BID'; badge.textContent = '✅ Connected'; }
-      if (bar) {
-        bar.style.borderLeftColor = 'var(--green)';
-        bar.style.background = 'var(--green-bg)';
-        bar.style.color = 'var(--green)';
-        bar.innerHTML = '✅ Connected — <b>' + (d.email||'') + '</b> | Token valid for <b>' + Math.floor(d.expires_in_hours||0) + 'h</b> | Expires: ' + (d.expires_at||'');
-      }
-      if (sideT247) { sideT247.textContent = 'T247: Connected'; sideT247.style.color = 'var(--green)'; }
-      var navDot = document.getElementById('t247-nav-dot');
-      if (navDot) { navDot.className = 'dot dot-green'; }
-      // Pre-fill email so user can see it's saved
-      var emailEl = document.getElementById('t247-email-input');
-      if (emailEl && !emailEl.value && d.email) emailEl.value = d.email;
-    } else if (d.status === 'expired') {
-      if (badge) { badge.className = 'badge badge-CONDITIONAL'; badge.textContent = '⚠ Expired'; }
-      if (bar) {
-        bar.style.borderLeftColor = 'var(--amber)';
-        bar.style.background = 'var(--amber-bg)';
-        bar.style.color = 'var(--amber)';
-        bar.innerHTML = '⚠ Token expired — ' + (d.message||'') + (d.has_credentials ? ' Will auto-refresh on next sync.' : ' Re-enter credentials below.');
-      }
-      if (sideT247) { sideT247.textContent = 'T247: Expired'; sideT247.style.color = 'var(--amber)'; }
-      var navDot = document.getElementById('t247-nav-dot');
-      if (navDot) { navDot.className = 'dot dot-amber'; }
-      if (d.email) { var emailEl2 = document.getElementById('t247-email-input'); if (emailEl2 && !emailEl2.value) emailEl2.value = d.email; }
-    } else {
-      if (badge) { badge.className = 'badge badge-NO-BID'; badge.textContent = '❌ Not connected'; }
-      if (bar) {
-        bar.style.borderLeftColor = 'var(--red)';
-        bar.style.background = 'var(--red-bg)';
-        bar.style.color = 'var(--red)';
-        bar.textContent = '❌ ' + (d.message || 'Not connected. Enter credentials below and click Connect.');
-      }
-      if (sideT247) { sideT247.textContent = 'T247: Not connected'; sideT247.style.color = 'var(--red)'; }
-      var navDot = document.getElementById('t247-nav-dot');
-      if (navDot) { navDot.className = 'dot dot-red'; }
-    }
-  } catch(e) {}
-}
-
-async function saveT247Token() { /* legacy — replaced by connectT247 */ }
-
-async function saveSyncSettings() {
-  var en = document.getElementById('t247-auto-sync-enabled');
-  var minsEl = document.getElementById('t247-auto-sync-minutes');
-  var statusEl = document.getElementById('t247-sync-settings-status');
-  var enabled = en ? en.value === 'true' : true;
-  var mins = minsEl ? parseInt(minsEl.value || '180', 10) : 180;
-  if (isNaN(mins)) mins = 180;
-  mins = Math.max(15, Math.min(720, mins));
-  if (minsEl) minsEl.value = String(mins);
-  try {
-    var r = await fetch('/config', {
-      method: 'POST',
-      headers: adminHeaders(),
-      body: JSON.stringify({
-        t247_auto_sync_enabled: enabled,
-        t247_auto_sync_minutes: mins
-      })
-    });
-    if (r.status === 403) {
-      toast('❌ 403 — save Admin Token in Settings first', 'error');
-      if (statusEl) statusEl.textContent = '403 unauthorized. Set admin token first.';
-      return;
-    }
-    await r.json().catch(function(){ return {}; });
-    if (statusEl) statusEl.textContent = 'Saved: auto sync ' + (enabled ? 'enabled' : 'disabled') + ', every ' + mins + ' minutes.';
-    toast('✅ Sync settings saved', 'success');
-    await loadT247SyncStatus();
-  } catch(e) {
-    if (statusEl) statusEl.textContent = 'Save failed: ' + e.message;
-    toast('Error: ' + e.message, 'error');
-  }
-}
-
 async function saveDigestSettings() {
   var en = document.getElementById('digest-enabled');
   var hEl = document.getElementById('digest-hour');
@@ -6194,10 +6040,6 @@ async function generateDailyDigest() {
 
 function downloadDailyDigestText() {
   window.location.href = '/ops/daily-digest.txt';
-}
-
-async function testT247() {
-  await loadT247ConnectionStatus();
 }
 
 async function checkHealth() {
@@ -6392,8 +6234,6 @@ async function uploadLetterhead(input) {
 // ────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', async function() {
   await loadDashboard();
-  await loadT247SyncStatus();
-  await loadT247ConnectionStatus();
   await loadOpsDailyReport();
   refreshProfileKeywords();
   updateTokenMeter();
@@ -6409,8 +6249,6 @@ document.addEventListener('DOMContentLoaded', async function() {
   setInterval(updateStatusBar, 30000);
   setInterval(checkDeadlineNotifications, 60000);
   setInterval(updateTokenMeter, 120000);
-  setInterval(loadT247SyncStatus, 60000);
-  setInterval(loadT247ConnectionStatus, 300000);
   setInterval(loadOpsDailyReport, 120000);
   // Restore page from URL on load
   var params = new URLSearchParams(window.location.search);
@@ -7804,32 +7642,19 @@ document.addEventListener('DOMContentLoaded', function() {
     } catch(e) {}
   }, 3000);
 
-  // ── POA EXPIRY BANNER — always-on client-side check ─────────────────────
-  // POA: Hitesh Patel, valid 01/04/2025 – 31/03/2026
-  (function() {
-    var POA_EXPIRY = new Date('2026-03-31');
-    var now = new Date();
-    var daysLeft = Math.floor((POA_EXPIRY - now) / 86400000);
-    var alertCtr = document.getElementById('alert-container');
-    if (!alertCtr) return;
-    var msg = '', bg = '', border = '', color = '';
-    if (daysLeft < 0) {
-      msg = '⛔ POA EXPIRED ' + Math.abs(daysLeft) + ' days ago — Hitesh Patel signatory authority lapsed 31-Mar-2026. Do NOT sign EMD instruments or submit bids without renewed POA.';
-      bg = 'var(--red-bg)'; border = 'var(--red)'; color = 'var(--red)';
-    } else if (daysLeft <= 60) {
-      msg = '⚠ POA expires in ' + daysLeft + ' days (31-Mar-2026) — Renew Hitesh Patel\'s POA before submitting any bids.';
-      bg = 'var(--amber-bg,#1e1700)'; border = 'var(--amber)'; color = 'var(--amber)';
-    }
-    if (msg) {
-      var existing = document.getElementById('poa-dash-alert');
-      if (!existing) {
-        var el = document.createElement('div');
-        el.id = 'poa-dash-alert';
-        el.style.cssText = 'background:'+bg+';border:1px solid '+border+';border-radius:8px;padding:10px 16px;margin-bottom:12px;font-size:12.5px;color:'+color+';font-weight:600';
-        el.textContent = msg;
-        alertCtr.insertAdjacentElement('afterbegin', el);
-      }
-    }
+  // ── PROFILE ALERTS BANNER — time-bound alerts + open data conflicts from Company Profile ──
+  (async function() {
+    try {
+      var r = await fetch('/profile'); window._NP = await r.json();
+      var al = (window._NP.time_alerts || []); var cf = (window._NP.data_conflicts || []);
+      var alertCtr = document.getElementById('alert-container');
+      if (!alertCtr || (!al.length && !cf.length) || document.getElementById('poa-dash-alert')) return;
+      var el = document.createElement('div');
+      el.id = 'poa-dash-alert';
+      el.style.cssText = 'background:var(--amber-bg,#1e1700);border:1px solid var(--amber);border-radius:8px;padding:10px 16px;margin-bottom:12px;font-size:12.5px;color:var(--amber);font-weight:600';
+      el.textContent = '⚠ ' + al.join('  •  ') + (cf.length ? ('  •  ' + cf.length + ' profile values to confirm (Company Profile)') : '');
+      alertCtr.insertAdjacentElement('afterbegin', el);
+    } catch(e) {}
   })();
   // ── END POA EXPIRY BANNER ────────────────────────────────────────────────
 });

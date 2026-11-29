@@ -7,6 +7,11 @@ server_test.log
 # Generated at runtime — not committed
 data/jobs/
 data/drafts/
+data/skill_out/
+data/tender_text/
+data/*.docx
+data/*.xlsx
+config.json
 data/daily_digest_latest.json
 data/daily_digest_latest.txt
 temp/

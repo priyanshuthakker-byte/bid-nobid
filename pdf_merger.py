@@ -298,9 +298,9 @@ def _create_cover_page_pdf(tender_data: dict, output_path: Path) -> Optional[Pat
         c.drawCentredString(W/2, 108, "Nascent Info Technologies Pvt. Ltd.")
         c.setFont("Helvetica", 10)
         c.drawCentredString(W/2, 88,
-            "A-805, Shapath IV, SG Highway, Prahlad Nagar, Ahmedabad – 380015, Gujarat")
+            __import__("company").address())
         c.drawCentredString(W/2, 70,
-            "+91-79-40200400  |  nascent.tender@nascentinfo.com  |  www.nascentinfo.com")
+            "  |  ".join(x for x in [__import__("company").phone(), __import__("company").tender_email(), __import__("company").website()] if x))
         c.setFont("Helvetica-Bold", 10)
         from datetime import date
         c.drawCentredString(W/2, 48, f"Date: {date.today().strftime('%d %B %Y')}")

@@ -26,15 +26,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import text
 from extractor import TenderExtractor, read_document
-from doc_generator import BidDocGenerator
 from nascent_checker import NascentChecker
-from ai_analyzer import analyze_with_gemini, merge_results, load_config, save_config, get_all_api_keys, call_gemini
-try:
-    from ai_analyzer import analyze_with_gemini_parallel
-    PARALLEL_ANALYST_AVAILABLE = True
-except ImportError:
-    PARALLEL_ANALYST_AVAILABLE = False
-    analyze_with_gemini_parallel = None
+from ai_analyzer import analyze_with_gemini, merge_results, load_config, save_config, get_all_api_keys, call_gemini, normalize_verdict, GEMINI_MODELS
 try:
     from core.api_pool import get_pool, get_slots, refresh_pool
     API_POOL_AVAILABLE = True
@@ -60,13 +53,6 @@ from core.auth import hash_password, verify_password, create_access_token, decod
 from core.worker import work_queue
 from core.ingestion import registry as ingestion_registry, JsonApiSource, CpppFeedSource, StatePortalTableSource
 try:
-    from submission_generator import generate_submission_package
-    SUBMISSION_GEN_AVAILABLE = True
-except Exception:
-    SUBMISSION_GEN_AVAILABLE = False
-    def generate_submission_package(tender, output_dir):
-        return {"error": "submission_generator not available"}
-try:
     from pdf_merger import merge_submission_package, get_doc_order_preview
     PDF_MERGE_AVAILABLE = True
 except Exception:
@@ -82,19 +68,6 @@ try:
 except ImportError:
     BOQ_AVAILABLE = False
 
-try:
-    from technical_proposal_generator import generate_technical_proposal as _gen_tech_proposal
-    TECH_PROPOSAL_AVAILABLE = True
-except Exception:
-    TECH_PROPOSAL_AVAILABLE = False
-    _gen_tech_proposal = None
-    def extract_boq_from_scope(t): return []
-    def calculate_boq_totals(i, m=15, g=18):
-        return {"items": i, "base_total": 0, "margin_amount": 0, "subtotal": 0, "gst_amount": 0, "grand_total": 0}
-    def get_boq_constants():
-        return {"categories": ["Manpower","Software / Licenses","Hardware","Cloud / Hosting","Training","AMC / Support","Miscellaneous"],
-                "unit_types": ["Months","Nos","Lumpsum","Per Year","Sq.Km","Per Day"],
-                "manpower_roles": ["Project Manager","GIS Developer","Software Developer","QA Engineer"]}
 
 # ── FIX 1: Constants defined HERE — above everything that uses them ──────────
 BASE_DIR = Path(__file__).parent
@@ -124,16 +97,7 @@ _db_cache_mtime: float = 0.0
 JOBS_DIR = OUTPUT_DIR / "jobs"
 JOBS_DIR.mkdir(exist_ok=True, parents=True)
 _jobs_lock = threading.Lock()
-_t247_sync_lock = threading.Lock()
-_t247_sync_stop = threading.Event()
-_t247_sync_state = {
-    "last_run_at": "",
-    "last_status": "idle",
-    "last_message": "",
-    "last_total": 0,
-    "last_added": 0,
-    "last_updated": 0,
-}
+_bg_stop = threading.Event()  # stops background schedulers on shutdown
 _digest_lock = threading.Lock()
 _digest_state = {"last_generated_at": "", "last_generated_date": "", "status": "idle", "error": ""}
 
@@ -436,7 +400,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     import time
-    print("Starting Bid/No-Bid System v6.2...")
+    print("Starting Bid/No-Bid System v7.0...")
     OUTPUT_DIR.mkdir(exist_ok=True, parents=True)
     TEMP_DIR.mkdir(exist_ok=True, parents=True)
 
@@ -471,7 +435,7 @@ async def lifespan(app: FastAPI):
 
     print(f"BOQ: {'loaded' if BOQ_AVAILABLE else 'missing boq_engine.py'}")
     print(f"Admin token: {'set' if ADMIN_TOKEN else 'not set (admin routes open)'}")
-    print("Server ready — v6.2")
+    print("Server ready — v7.0")
     if settings.database_enabled and engine is not None:
         try:
             Base.metadata.create_all(bind=engine)
@@ -487,6 +451,17 @@ async def lifespan(app: FastAPI):
             print(f"Database bootstrap failed: {e}")
     else:
         print("DATABASE_URL not set — running in file-db mode")
+    # Remove Tender247 credentials/tokens left in config.json by older versions
+    try:
+        _c = load_config()
+        _stale = [k for k in list(_c) if k.startswith("t247_")]
+        if _stale:
+            for k in _stale:
+                _c.pop(k, None)
+            save_config(_c)
+            print(f"Removed old Tender247 settings: {', '.join(_stale)}")
+    except Exception:
+        pass
     # Restore profile from Drive (always, to get latest edits)
     try:
         if drive_available():
@@ -526,7 +501,6 @@ async def lifespan(app: FastAPI):
             _time.sleep(300)
 
     threading.Thread(target=_periodic_drive_sync, daemon=True, name="drive-sync").start()
-    threading.Thread(target=_run_t247_sync_scheduler, daemon=True, name="t247-sync").start()
     threading.Thread(target=_run_daily_digest_scheduler, daemon=True, name="daily-digest").start()
 
     # ── One-time DB compaction — strip duplicate/heavy fields from all tenders ──
@@ -537,6 +511,11 @@ async def lifespan(app: FastAPI):
         _cdb = load_db()
         _changed = False
         for _tid, _t in _cdb.get("tenders", {}).items():
+            _v = _t.get("verdict")
+            if _v and _v not in ("BID", "CONDITIONAL", "NO-BID", "REVIEW"):
+                _t.setdefault("verdict_label", _v if isinstance(_v, str) else "")
+                _t["verdict"] = normalize_verdict(_v)
+                _changed = True
             for _sf in _STRIP_FIELDS:
                 if _sf in _t:
                     del _t[_sf]
@@ -554,7 +533,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     try:
-        _t247_sync_stop.set()
+        _bg_stop.set()
     except Exception:
         pass
 
@@ -768,7 +747,7 @@ async def health():
     ai_keys = get_all_api_keys()
     return {
         "status": "ok",
-        "version": "6.2",
+        "version": "7.0",
         "ai_configured": bool(ai_keys),
         "ai_keys_count": len(ai_keys),
         "drive_sync": drive_available(),
@@ -1262,7 +1241,7 @@ async def diagnose():
     chk("Google Drive", lambda: ("OK","Google Drive connected","") if drive_available() else (("ERROR","GDRIVE_CREDENTIALS not set — data will be LOST on restart","Add env var in Render dashboard") if not os.environ.get("GDRIVE_CREDENTIALS") else ("WARN","Drive credentials set but connection failed","Check JSON format")))
     chk("Gemini AI", lambda: ("OK",f"Key configured ({load_config().get('gemini_api_key','')[:8]}...)","") if load_config().get("gemini_api_key") else ("ERROR","No Gemini API key","Settings → add key from aistudio.google.com"))
     chk("BOQ Engine", lambda: ("OK","BOQ engine loaded","") if BOQ_AVAILABLE else ("ERROR","boq_engine.py missing","Add boq_engine.py to GitHub repo"))
-    chk("Required Files", lambda: (("OK","All required files present","") if not [f for f in ["extractor.py","doc_generator.py","nascent_checker.py","ai_analyzer.py","excel_processor.py","prebid_generator.py","chatbot.py","gdrive_sync.py","tracker.py","nascent_profile.json"] if not (BASE_DIR/f).exists()] else ("ERROR",f"Missing: {', '.join([f for f in ['extractor.py','doc_generator.py','nascent_checker.py','ai_analyzer.py','excel_processor.py','prebid_generator.py','chatbot.py','gdrive_sync.py','tracker.py','nascent_profile.json'] if not (BASE_DIR/f).exists()])}", "Add to GitHub")))
+    chk("Required Files", lambda: (("OK","All required files present","") if not [f for f in ["extractor.py","company.py","skills/bnb.py","nascent_checker.py","ai_analyzer.py","excel_processor.py","prebid_generator.py","chatbot.py","gdrive_sync.py","tracker.py","nascent_profile.json"] if not (BASE_DIR/f).exists()] else ("ERROR",f"Missing: {', '.join([f for f in ['extractor.py','company.py','skills/bnb.py','nascent_checker.py','ai_analyzer.py','excel_processor.py','prebid_generator.py','chatbot.py','gdrive_sync.py','tracker.py','nascent_profile.json'] if not (BASE_DIR/f).exists()])}", "Add to GitHub")))
     chk("Company Profile", lambda: ("OK","Profile complete","") if (BASE_DIR/"nascent_profile.json").exists() and all(k in json.loads((BASE_DIR/"nascent_profile.json").read_text()) for k in ["company","finance","certifications","employees","projects","bid_rules"]) else ("WARN","Profile incomplete or missing","Company Profile → fill all sections"))
     def _check_data_dir():
         try:
@@ -1292,7 +1271,7 @@ async def diagnose_with_ai(data: dict = Body(...)):
         return {"root_cause": "No Gemini API key — go to Settings first.", "fixes": [], "severity": "WARN", "affected_file": "config"}
     prompt = f"""You are a senior Python/FastAPI developer diagnosing an error in the NIT Bid/No-Bid tender management system.
 Stack: Python 3.11, FastAPI, Uvicorn, Gemini AI, Google Drive API, Render free tier.
-Files: main.py, ai_analyzer.py, doc_generator.py, nascent_checker.py, boq_engine.py, gdrive_sync.py, excel_processor.py, extractor.py, tracker.py, chatbot.py, index.html
+Files: main.py, ai_analyzer.py, company.py, skills/*.py, nascent_checker.py, boq_engine.py, gdrive_sync.py, excel_processor.py, extractor.py, tracker.py, chatbot.py, index.html
 
 ERROR:
 {error_text[:3000]}
@@ -1512,156 +1491,17 @@ async def get_saved_prebid_queries(t247_id: str):
 
 @app.post("/tender/{t247_id}/generate-prebid-letter")
 async def generate_prebid_letter(t247_id: str):
-    """
-    Generate pre-bid query letter as Word doc (.docx) with proper NIT letterhead.
-    Returns base64-encoded doc for direct browser download.
-    """
+    """FINAL pre-bid query letter (pre-bid-queries skill rules). Runs the AI synchronously —
+    the Bid Skills page uses the background-job version (/skills/prebid/{id})."""
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found. Analyse tender first.")
-
-    queries = tender.get("prebid_queries", [])
-    if not queries:
-        raise HTTPException(400, "No pre-bid queries found. Analyse this tender first.")
-
     try:
-        from docx import Document as DocxDocument
-        from docx.shared import Pt, Cm, RGBColor
-        from docx.enum.text import WD_ALIGN_PARAGRAPH
-        import base64, io
-
-        doc = DocxDocument()
-
-        # Page setup
-        sec = doc.sections[0]
-        sec.page_width = Cm(21); sec.page_height = Cm(29.7)
-        sec.left_margin = sec.right_margin = Cm(2.5)
-        sec.top_margin = sec.bottom_margin = Cm(2)
-
-        # Header — NIT details
-        def add_para(text="", bold=False, size=11, align=WD_ALIGN_PARAGRAPH.LEFT, color=None, space_after=6):
-            p = doc.add_paragraph()
-            p.alignment = align
-            p.paragraph_format.space_after = Pt(space_after)
-            p.paragraph_format.space_before = Pt(0)
-            run = p.add_run(text)
-            run.bold = bold
-            run.font.size = Pt(size)
-            if color:
-                run.font.color.rgb = RGBColor(*color)
-            return p
-
-        add_para("NASCENT INFO TECHNOLOGIES PVT. LTD.", bold=True, size=14,
-                 align=WD_ALIGN_PARAGRAPH.CENTER, color=(0, 70, 127), space_after=2)
-        add_para("A-805, Shapath IV, SG Highway, Prahlad Nagar, Ahmedabad – 380015",
-                 size=9, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-        add_para("📞 +91-79-40200400 | ✉ nascent.tender@nascentinfo.com | 🌐 www.nascentinfo.com",
-                 size=9, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
-        add_para("CIN: U72200GJ2006PTC048723 | PAN: AACCN3670J | GSTIN: 24AACCN3670J1ZG | MSME: UDYAM-GJ-01-0007420",
-                 size=8, align=WD_ALIGN_PARAGRAPH.CENTER, color=(100,100,100), space_after=4)
-
-        # Horizontal line
-        hr = doc.add_paragraph()
-        hr.paragraph_format.space_after = Pt(8)
-        hr_run = hr.add_run("─" * 90)
-        hr_run.font.size = Pt(8); hr_run.font.color.rgb = RGBColor(0, 70, 127)
-
-        # Date + Ref
-        today_str = datetime.now().strftime("%d %B %Y")
-        add_para(f"Date: {today_str}", size=10, space_after=10)
-
-        # To block
-        org = str(tender.get("org_name") or "The Tender Inviting Authority")
-        tender_no = str(tender.get("tender_no") or t247_id)
-        tender_name = str(tender.get("tender_name") or tender.get("brief") or "")
-        contact = str(tender.get("contact") or "")
-
-        add_para("To,", size=11, bold=True, space_after=0)
-        add_para(f"The Tender Inviting Authority", size=11, space_after=0)
-        add_para(org, size=11, space_after=2)
-        if contact and contact not in ("—", "Not specified"):
-            add_para(f"Contact: {contact}", size=10, color=(80,80,80), space_after=2)
-
-        # Subject
-        subj_p = doc.add_paragraph()
-        subj_p.paragraph_format.space_before = Pt(10)
-        subj_p.paragraph_format.space_after = Pt(10)
-        subj_run = subj_p.add_run(f"Subject: Pre-Bid Queries — Ref: {tender_no}")
-        subj_run.bold = True; subj_run.font.size = Pt(11)
-        subj_run.font.color.rgb = RGBColor(0, 70, 127)
-
-        if tender_name and tender_name != "—":
-            add_para(f"Tender: {tender_name[:120]}", size=10, color=(80,80,80), space_after=6)
-
-        add_para("Respected Sir/Madam,", size=11, space_after=6)
-        add_para(
-            "With reference to the above-mentioned tender, Nascent Info Technologies Pvt. Ltd. "
-            "requests clarification on the following points. We request your kind consideration "
-            "and responses at the earliest, preferably before the pre-bid meeting:",
-            size=11, space_after=10
-        )
-
-        # Query table
-        tbl = doc.add_table(rows=1, cols=4)
-        tbl.style = "Table Grid"
-        hdr = tbl.rows[0].cells
-        for cell, text, w in zip(hdr, ["Sr.", "Clause Ref", "RFP Extract", "Our Query"], [1.2, 2.5, 6, 6]):
-            cell.text = text
-            cell.paragraphs[0].runs[0].bold = True
-            cell.paragraphs[0].runs[0].font.size = Pt(9)
-            cell.width = Cm(w)
-
-        for i, q in enumerate(queries, 1):
-            if isinstance(q, dict):
-                clause = str(q.get("clause_ref") or q.get("clause") or "—")
-                rfp_text = str(q.get("rfp_text") or "—")
-                qtxt = str(q.get("query") or q.get("text") or str(q))
-            else:
-                clause = "—"; rfp_text = "—"; qtxt = str(q)
-
-            row = tbl.add_row().cells
-            row[0].text = str(i)
-            row[1].text = clause
-            row[2].text = rfp_text[:200]
-            row[3].text = qtxt[:300]
-            for cell in row:
-                cell.paragraphs[0].runs[0].font.size = Pt(9)
-
-        # Closing
-        doc.add_paragraph()
-        add_para("We hope for your prompt response to ensure clarity for a competitive bid.",
-                 size=11, space_after=14)
-        add_para("Yours sincerely,", size=11, space_after=20)
-        add_para("Authorised Signatory", size=11, bold=True, space_after=2)
-        add_para("Nascent Info Technologies Pvt. Ltd.", size=11, space_after=2)
-        add_para("MSME | CMMI L3 V2.0 | ISO 9001 | ISO 27001 | ISO 20000", size=9, color=(100,100,100))
-
-        # Save to bytes → base64
-        buf = io.BytesIO()
-        doc.save(buf)
-        doc_bytes = buf.getvalue()
-        doc_b64 = base64.b64encode(doc_bytes).decode("utf-8")
-
-        safe_tender_no = re.sub(r"[^\w-]", "_", tender_no)[:40]
-        fname = f"PreBid_{safe_tender_no}.docx"
-
-        # Also save to disk for /download/ fallback
-        try:
-            (OUTPUT_DIR / fname).write_bytes(doc_bytes)
-        except Exception:
-            pass
-
-        return {
-            "status": "success",
-            "filename": fname,
-            "query_count": len(queries),
-            "download_url": f"/download/{fname}",
-            "doc_b64": doc_b64,
-        }
-
+        out = await asyncio.to_thread(_skill_call, "prebid", t247_id, tender, lambda m: None)
     except Exception as e:
-        import traceback
-        raise HTTPException(500, f"Pre-bid letter generation failed: {str(e)}\n{traceback.format_exc()[:500]}")
+        raise HTTPException(503, f"Pre-bid letter not generated: {e}")
+    return {"status": "success", "filename": out["filename"], "query_count": out.get("queries", 0),
+            "download_url": f"/download/{out['filename']}", "doc_b64": base64.b64encode(out["data"]).decode()}
 
 
 @app.post("/tender/{t247_id}/analyze-compliance")
@@ -1734,6 +1574,9 @@ async def reanalyse_tender(t247_id: str):
 
     merged = merge_results(tender, ai_result, prebid_flag)
     merged["bid_no_bid_done"] = True
+    if merged.get("overall_verdict"):
+        merged["verdict"] = normalize_verdict(merged["overall_verdict"])
+        merged["verdict_label"] = merged["overall_verdict"].get("verdict", "")
     merged["analysed_at"] = datetime.now().isoformat()
     merged["raw_text"] = saved_text
     save_tender(t247_id, merged)
@@ -1741,7 +1584,7 @@ async def reanalyse_tender(t247_id: str):
     return {
         "status": "success",
         "t247_id": t247_id,
-        "verdict": merged.get("verdict", merged.get("overall_verdict", {}).get("verdict", "REVIEW")),
+        "verdict": merged.get("verdict", "REVIEW"),
         "tender_data": merged,
     }
 
@@ -1866,8 +1709,8 @@ async def reclassify_all():
 
 # ══ PROCESS FILES ════════════════════════════════════════════════════════════
 @app.post("/process")
-async def process_zip(file: UploadFile = File(...), t247_id: str = ""):
-    return await process_files(files=[file], t247_id=t247_id)
+async def process_zip(background_tasks: BackgroundTasks, file: UploadFile = File(...), t247_id: str = ""):
+    return await process_files(background_tasks=background_tasks, files=[file], t247_id=t247_id, no_ai=False)
 
 @app.post("/process-files")
 async def process_files(
@@ -1885,7 +1728,9 @@ async def process_files(
         content = await upload.read()
         if len(content) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, f"File {upload.filename} too large (max 50MB)")
-        file_contents.append((upload.filename or "upload", content))
+        # basename only — an upload name like "../../x" must never escape the temp folder
+        safe_name = re.sub(r"[^\w.\- ()]", "_", Path(upload.filename or "upload").name)[:120] or "upload"
+        file_contents.append((safe_name, content))
 
     job_id = str(uuid.uuid4())[:12]
     import time
@@ -1950,6 +1795,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 extract_all_zips(extract_dir)
             else:
                 shutil.copy2(dest, extract_dir / fname)
+        file_names = [fc[0] for fc in file_contents]
         del file_contents  # free PDF bytes — already on disk
 
         doc_files = []
@@ -2103,7 +1949,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
             _ai_done_evt = _threading.Event()
             _ai_start_t = _time_seg.time()
             def _ai_ticker():
-                _models = ["gemini-1.5-pro","gemini-2.0-flash","gemini-1.5-flash"]
+                _models = list(GEMINI_MODELS) or ["gemini"]
                 _mi = 0
                 while not _ai_done_evt.wait(timeout=8):
                     _el = int(_time_seg.time() - _ai_start_t)
@@ -2174,10 +2020,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
             try:
                 import concurrent.futures as _cf
                 with _cf.ThreadPoolExecutor(max_workers=1) as _ex:
-                    if PARALLEL_ANALYST_AVAILABLE:
-                        _fut = _ex.submit(analyze_with_gemini_parallel, all_text, passed, _seg_progress)
-                    else:
-                        _fut = _ex.submit(analyze_with_gemini, all_text, passed, _ai_done_cb, _lean_prompt)
+                    _fut = _ex.submit(analyze_with_gemini, all_text, passed, _ai_done_cb, _lean_prompt)
                     ai_result = _fut.result(timeout=420)  # 7 min hard cap (Render kills at 10min)
             except _cf.TimeoutError:
                 ai_result = {"error": "AI analysis timed out after 7 minutes — quota may be exhausted"}
@@ -2194,7 +2037,10 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 pass
             if "error" not in ai_result:
                 tender_data = merge_results(tender_data, ai_result, passed)
-                ai_used = True
+                ai_used = ai_result.get("analysis_mode") != "rule_based"
+                if not ai_used:
+                    tender_data["analysis_mode"] = "rule_based"
+                    tender_data["ai_warning"] = ai_result.get("_fallback_reason", "AI unavailable — rule-based analysis used")
             else:
                 err_msg = ai_result.get("error", "AI error")
                 import logging as _log
@@ -2241,6 +2087,16 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 tender_data["analysis_mode"] = "no_ai"
 
         raw_text_preview = all_text[:5000]   # chatbot only needs first 5K — was 20K
+        # every analysis gets a DB record — tenders uploaded without a T247 ID used to be lost
+        if not t247_id:
+            _key = re.sub(r"[^\w\-]", "_", str(tender_data.get("tender_no") or ""))[:40].strip("_")
+            t247_id = ("A-" + _key) if _key and _key not in ("_", "—") else f"A-{job_id}"
+            _set_job(job_id, t247_id=t247_id)
+        try:
+            from skills import textstore
+            textstore.save(t247_id, all_text)   # full RFP text for the Bid Skills
+        except Exception as _tse:
+            print(f"text store failed: {_tse}")
         del all_text  # free corpus memory before eligibility check
         _gc.collect()  # pdfplumber + corpus strings — release before eligibility check
         _set_job(job_id, progress="Checking eligibility…", step=6)
@@ -2255,11 +2111,7 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
         doc_b64 = ""
         try:
             import base64
-            generator = BidDocGenerator()
-            safe_no = re.sub(r'[^\w\-]', '_', tender_data.get("tender_no", "Report"))[:50]
-            output_filename = f"BidNoBid_{safe_no}.docx"
-            out_path = str(OUTPUT_DIR / output_filename)
-            generator.generate(tender_data, out_path)
+            output_filename, out_path = _analysis_report({**tender_data, "t247_id": t247_id})
             # Read back as base64 so frontend can download directly (Render disk is ephemeral)
             with open(out_path, "rb") as docf:
                 doc_b64 = base64.b64encode(docf.read()).decode("utf-8")
@@ -2277,7 +2129,8 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
                 "bid_submission_date": tender_data.get("bid_submission_date"),
                 "emd": tender_data.get("emd"),
                 "estimated_cost": tender_data.get("estimated_cost"),
-                "verdict": (tender_data.get("overall_verdict") or {}).get("verdict", ""),
+                "verdict": normalize_verdict(tender_data.get("overall_verdict") or {}),
+                "verdict_label": (tender_data.get("overall_verdict") or {}).get("verdict", ""),
                 "verdict_color": (tender_data.get("overall_verdict") or {}).get("color", ""),
                 "bid_no_bid_done": True,
                 "report_file": output_filename,
@@ -2308,9 +2161,10 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
             progress="Complete",
             result={
                 "status": "success",
+                "t247_id": t247_id,
                 "ai_used": ai_used,
                 "has_corrigendum": tender_data.get("has_corrigendum", False),
-                "files_processed": [fc[0] for fc in file_contents],
+                "files_processed": file_names,
                 "tender_data": tender_data,
                 "download_file": output_filename,
                 "doc_b64": doc_b64,
@@ -2336,95 +2190,35 @@ def _run_analysis_job(job_id: str, file_contents: list, t247_id: str, no_ai: boo
 # ══ GENERATE DOCS ════════════════════════════════════════════════════════════
 @app.post("/generate-docs/{t247_id}")
 async def generate_docs(t247_id: str):
+    """Forms & annexures package (bid-forms skill rules)."""
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found. Analyse the tender first.")
     try:
-        import base64, io, zipfile as _zf
-        files_b64 = []   # [{name, filename, b64}]
-        zip_b64 = ""
-        zip_filename = ""
-
-        if SUBMISSION_GEN_AVAILABLE:
-            pkg = generate_submission_package(tender, OUTPUT_DIR)
-            if "error" not in pkg and pkg.get("files"):
-                pkg_dir = Path(pkg.get("pkg_dir", ""))
-                # Encode each docx as base64
-                for item in pkg.get("files", []):
-                    fpath = pkg_dir / item["filename"]
-                    if fpath.exists():
-                        b64 = base64.b64encode(fpath.read_bytes()).decode()
-                        files_b64.append({
-                            "name": item["name"],
-                            "filename": item["filename"],
-                            "b64": b64,
-                            "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                        })
-                # Encode ZIP
-                if pkg.get("zip_file"):
-                    zip_path = OUTPUT_DIR / pkg["zip_file"]
-                    if zip_path.exists():
-                        zip_b64 = base64.b64encode(zip_path.read_bytes()).decode()
-                        zip_filename = pkg["zip_file"]
-
-                return {
-                    "status": "success",
-                    "files": files_b64,
-                    "zip_b64": zip_b64,
-                    "zip_filename": zip_filename,
-                    "doc_count": len(files_b64),
-                }
-
-        # Fallback — just bid/no-bid report
-        generator = BidDocGenerator()
-        safe_no = re.sub(r'[^\w\-]', '_', tender.get("tender_no") or tender.get("brief", "Report"))[:50]
-        output_filename = f"BidNoBid_{safe_no}.docx"
-        tender_data = dict(tender)
-        if not tender_data.get("overall_verdict") and tender.get("verdict"):
-            tender_data["overall_verdict"] = {
-                "verdict": tender.get("verdict", ""),
-                "color": tender.get("verdict_color", "BLUE"),
-                "reason": tender.get("reason", ""),
-                "green": 0, "amber": 0, "red": 0
-            }
-        out_path = OUTPUT_DIR / output_filename
-        generator.generate(tender_data, str(out_path))
-        b64 = base64.b64encode(out_path.read_bytes()).decode()
-        return {
-            "status": "success",
-            "files": [{"name": "Bid/No-Bid Report", "filename": output_filename, "b64": b64,
-                       "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}],
-            "zip_b64": "",
-            "zip_filename": "",
-            "doc_count": 1,
-        }
+        out = await asyncio.to_thread(_skill_call, "forms", t247_id, tender, lambda m: None)
     except Exception as e:
-        import traceback
-        raise HTTPException(500, f"Document generation failed: {str(e)}\n{traceback.format_exc()[:400]}")
+        raise HTTPException(503, f"Forms not generated: {e}")
+    b64 = base64.b64encode(out["data"]).decode()
+    return {"status": "success", "doc_count": 1, "zip_b64": "", "zip_filename": "",
+            "files": [{"name": "Forms & Annexures", "filename": out["filename"], "b64": b64,
+                       "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}]}
 
 
 @app.post("/generate-technical-proposal/{t247_id}")
 async def generate_technical_proposal(t247_id: str):
+    """Technical proposal + TQ self-score (bid-proposal skill rules)."""
     tender = get_tender(t247_id)
     if not tender:
         raise HTTPException(404, "Tender not found")
-    if not TECH_PROPOSAL_AVAILABLE:
-        raise HTTPException(500, "technical_proposal_generator not available")
-    safe_no = re.sub(r'[^\w\-]', '_', str(tender.get("tender_no", t247_id)))[:30]
-    out_path = str(OUTPUT_DIR / f"TechProposal_{safe_no}.docx")
-    result = _gen_tech_proposal(tender, out_path)
-    if result.get("status") == "error":
-        raise HTTPException(500, result.get("message", "Generation failed"))
-    filename = Path(out_path).name
-    # also store b64 for ephemeral-safe download
     try:
-        with open(out_path, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode()
-    except Exception:
-        b64 = None
-    return {"status": "success", "filename": filename, "doc_b64": b64, "pages": result.get("pages")}
+        out = await asyncio.to_thread(_skill_call, "proposal", t247_id, tender, lambda m: None)
+    except Exception as e:
+        raise HTTPException(503, f"Technical proposal not generated: {e}")
+    return {"status": "success", "filename": out["filename"], "doc_b64": base64.b64encode(out["data"]).decode(),
+            "self_score": out.get("score")}
 
 # alias used by frontend
+
 @app.post("/generate-tech-proposal/{t247_id}")
 async def generate_tech_proposal_short(t247_id: str):
     return await generate_technical_proposal(t247_id)
@@ -2559,6 +2353,193 @@ async def download_tender_draft(t247_id: str, doc_type: str = "analysis"):
         raise HTTPException(404, "Draft not found")
     return FileResponse(str(path), filename=path.name, media_type="text/markdown")
 
+def _analysis_report(tender_data: dict):
+    """Quick Bid/No-Bid report straight after analysis — same house format as the full skill form
+    (client-only banner, RFP tables, tracker row), built from the analysis at zero AI cost."""
+    from skills import bnb as _bnb
+    from skills.docstyle import tender_key
+    data = _bnb.build_docx(_bnb.from_analysis(tender_data), tender_data)
+    fname = f"BidNoBid_{tender_key(tender_data)}.docx"
+    path = OUTPUT_DIR / fname
+    path.write_bytes(data)
+    return fname, str(path)
+
+
+# ══ BID SKILLS (ported from Parthav's Claude skills) ══════════════════════════
+SKILL_OUT = OUTPUT_DIR / "skill_out"
+SKILL_OUT.mkdir(exist_ok=True, parents=True)
+SKILL_NAMES = {"bnb": "Bid/No-Bid Form", "prebid": "Pre-Bid Query Letter", "forms": "Forms & Annexures",
+               "proposal": "Technical Proposal", "final-check": "Final Check"}
+
+
+def _skill_call(name: str, tid: str, tender: dict, progress, files=None) -> dict:
+    """Run one skill and persist its result on the tender. Returns the skill's output dict."""
+    from skills import bnb as _bnb, prebid as _pb, forms as _fm, proposal as _tp, finalcheck as _fc
+    bnb_json = (tender.get("bnb_form") or {})
+    if name == "bnb":
+        out = _bnb.run(tid, tender, progress)
+        d = out["json"]
+        with _db_lock:
+            db = load_db()
+            t = db["tenders"].get(str(tid), tender)
+            t["bnb_form"] = {k: d.get(k) for k in ("decision", "pbq", "tq", "pq", "tracker", "tracker_remarks", "bid_mode", "client", "short_name")}
+            t["bnb_mail_date"] = datetime.now().strftime("%d-%m-%Y")
+            if not t.get("manual_verdict"):
+                t["verdict"] = out["verdict"]
+                t["reason"] = (d.get("decision") or {}).get("verdict_line", t.get("reason", ""))
+            db["tenders"][str(tid)] = t
+            save_db(db)
+    elif name == "prebid":
+        out = _pb.run(tid, tender, progress, bnb_json)
+        with _db_lock:
+            db = load_db()
+            t = db["tenders"].get(str(tid), tender)
+            t["prebid_queries"] = [{"query_no": f"Q{i}", "clause_ref": q.get("ref", ""), "rfp_text": q.get("content", ""),
+                                    "query": "\n".join(q.get("clarify", []) or [])}
+                                   for i, q in enumerate(out["json"].get("queries", []), 1)]
+            db["tenders"][str(tid)] = t
+            save_db(db)
+    elif name == "forms":
+        out = _fm.run(tid, tender, progress)
+    elif name == "proposal":
+        out = _tp.run(tid, tender, progress, bnb_json)
+    elif name == "final-check":
+        out = _fc.run(tid, tender, files or [], progress)
+    else:
+        raise ValueError(f"unknown skill {name}")
+    # keep a copy on disk for the /download route (Render disk is temporary — the UI also gets base64)
+    try:
+        (OUTPUT_DIR / out["filename"]).write_bytes(out["data"])
+        for x in out.get("extra_files", []):
+            (OUTPUT_DIR / x["filename"]).write_bytes(x["data"])
+    except Exception:
+        pass
+    return out
+
+
+def _run_skill_job(job_id: str, name: str, tid: str, files=None):
+    tender = get_tender(tid)
+    try:
+        if not tender:
+            raise RuntimeError("Tender not found — analyse it first")
+        out = _skill_call(name, tid, tender, lambda m: _set_job(job_id, progress=m), files)
+        docs = [{"filename": out["filename"]}] + [{"filename": x["filename"]} for x in out.get("extra_files", [])]
+        (SKILL_OUT / f"{job_id}.0").write_bytes(out["data"])
+        for i, x in enumerate(out.get("extra_files", []), 1):
+            (SKILL_OUT / f"{job_id}.{i}").write_bytes(x["data"])
+        summary = {k: v for k, v in out.items() if k not in ("data", "json", "extra_files")}
+        _set_job(job_id, status="done", progress="Complete", result={"skill": name, "files": docs, "summary": summary})
+    except Exception as e:
+        import traceback
+        _set_job(job_id, status="error", error=str(e)[:500], traceback=traceback.format_exc()[-1500:])
+
+
+@app.post("/skills/final-check/{t247_id}")
+async def skill_final_check(t247_id: str, background_tasks: BackgroundTasks, files: List[UploadFile] = File(...)):
+    """Read-only final check of the finished bid package (upload PDFs / DOCX / XLSX / ZIP)."""
+    if not get_tender(t247_id):
+        raise HTTPException(404, "Tender not found — analyse the RFP first")
+    pack = []
+    for f in files:
+        b = await f.read()
+        if len(b) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"{f.filename} is larger than 50 MB")
+        pack.append((Path(f.filename or "file").name, b))
+    job_id = "sk" + uuid.uuid4().hex[:10]
+    _set_job(job_id, status="running", progress="Queued…", started_at=_time.time(), skill="final-check", t247_id=t247_id)
+    background_tasks.add_task(_run_skill_job, job_id, "final-check", t247_id, pack)
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.post("/skills/{name}/{t247_id}")
+async def skill_start(name: str, t247_id: str, background_tasks: BackgroundTasks):
+    if name not in ("bnb", "prebid", "forms", "proposal"):
+        raise HTTPException(404, "Unknown skill")
+    if not get_tender(t247_id):
+        raise HTTPException(404, "Tender not found — analyse it first")
+    job_id = "sk" + uuid.uuid4().hex[:10]
+    _set_job(job_id, status="running", progress="Queued…", started_at=_time.time(), skill=name, t247_id=t247_id)
+    background_tasks.add_task(_run_skill_job, job_id, name, t247_id)
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.get("/skills/status/{job_id}")
+async def skill_status(job_id: str):
+    job = _get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found (the server may have restarted — run it again)")
+    if job.get("status") == "running" and _time.time() - float(job.get("started_at") or 0) > 900:
+        _set_job(job_id, status="error", error="Timed out after 15 minutes — the server may have restarted. Run it again.")
+        job = _get_job(job_id)
+    return job
+
+
+@app.get("/skills/file/{job_id}/{idx}")
+async def skill_file(job_id: str, idx: int):
+    from fastapi.responses import Response
+    job = _get_job(job_id)
+    files = ((job or {}).get("result") or {}).get("files", [])
+    safe = re.sub(r"[^\w]", "", job_id)
+    p = SKILL_OUT / f"{safe}.{int(idx)}"
+    if idx >= len(files) or not p.exists():
+        raise HTTPException(404, "File no longer available — run the skill again")
+    fn = files[idx]["filename"]
+    mime = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if fn.endswith(".xlsx")
+            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    return Response(content=p.read_bytes(), media_type=mime, headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@app.get("/skills/tenders")
+async def skill_tender_list(q: str = "", limit: int = 60):
+    """Tenders that can use the skills (have full text or an analysis), newest analysis first."""
+    from skills import textstore
+    q = q.lower().strip()
+    out = []
+    for tid, t in load_db().get("tenders", {}).items():
+        has_text = textstore.path_for(tid).exists()
+        if not (has_text or t.get("bid_no_bid_done")):
+            continue
+        blob = f"{tid} {t.get('tender_no','')} {t.get('brief','')} {t.get('tender_name','')} {t.get('org_name','')}".lower()
+        if q and q not in blob:
+            continue
+        out.append({"t247_id": tid, "tender_no": t.get("tender_no", ""), "title": (t.get("tender_name") or t.get("brief") or "")[:120],
+                    "org": t.get("org_name", ""), "verdict": t.get("verdict", ""), "deadline": t.get("bid_submission_date") or t.get("deadline", ""),
+                    "has_full_text": has_text, "has_bnb": bool(t.get("bnb_form")), "analysed_at": t.get("analysed_at", "")})
+    out.sort(key=lambda x: x.get("analysed_at", ""), reverse=True)
+    return {"tenders": out[:max(1, min(limit, 300))]}
+
+
+@app.get("/skills/excel/register")
+async def skill_excel_register(verdict: str = "", search: str = ""):
+    from fastapi.responses import Response
+    from skills.excel import tender_register
+    ts = list(load_db()["tenders"].values())
+    if verdict and verdict != "ALL":
+        ts = [t for t in ts if t.get("verdict") == verdict]
+    if search:
+        s_ = search.lower()
+        ts = [t for t in ts if s_ in f"{t.get('t247_id','')} {t.get('ref_no','')} {t.get('brief','')} {t.get('org_name','')}".lower()]
+    data = tender_register(ts)
+    fn = f"Tender_Register_{datetime.now().strftime('%d%b%y_%H%M')}.xlsx"
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
+@app.get("/skills/excel/bnb-tracker")
+async def skill_excel_bnb_tracker(ids: str = ""):
+    """BNB-Status rows (19 columns, sheet order) for the given tender IDs (comma separated) or all with a BNB form."""
+    from fastapi.responses import Response
+    from skills.excel import bnb_tracker_rows, tracker_row_from_tender
+    db = load_db()["tenders"]
+    want = [i.strip() for i in ids.split(",") if i.strip()] or [k for k, t in db.items() if t.get("bnb_form")]
+    rows = [tracker_row_from_tender({**db[i], "t247_id": i}) for i in want if i in db]
+    if not rows:
+        raise HTTPException(404, "No tenders with a Bid/No-Bid form yet")
+    fn = f"BNB_Status_Rows_{datetime.now().strftime('%d%b%y')}.xlsx"
+    return Response(content=bnb_tracker_rows(rows), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{fn}"'})
+
+
 # ══ DOWNLOAD ─────────────────────────────────────────────────────────────────
 @app.get("/download/{filename}")
 async def download_file(filename: str):
@@ -2624,9 +2605,6 @@ async def get_config_route(request: Request):
         "gemini_api_key_5": keys[4] if len(keys) > 4 else "",
         "gemini_api_key_6": keys[5] if len(keys) > 5 else "",
         "groq_api_key": groq_key,
-        "t247_username": config.get("t247_username", ""),
-        "t247_auto_sync_enabled": bool(config.get("t247_auto_sync_enabled", True)),
-        "t247_auto_sync_minutes": int(config.get("t247_auto_sync_minutes", 180) or 180),
         "daily_digest_enabled": bool(config.get("daily_digest_enabled", True)),
         "daily_digest_hour": int(config.get("daily_digest_hour", 9) or 9),
         "daily_digest_minute": int(config.get("daily_digest_minute", 0) or 0),
@@ -2654,18 +2632,6 @@ async def update_config_route(request: Request, data: dict = Body(...)):
         config["gemini_api_keys"] = ui_keys
     if data.get("groq_api_key"):
         config["groq_api_key"] = data["groq_api_key"].strip()
-    for src, dst in [("t247_username","t247_username"),("t247_user","t247_username"),
-                     ("t247_password","t247_password"),("t247_pass","t247_password")]:
-        if data.get(src):
-            config[dst] = data[src]
-    if "t247_auto_sync_enabled" in data:
-        config["t247_auto_sync_enabled"] = bool(data.get("t247_auto_sync_enabled"))
-    if "t247_auto_sync_minutes" in data:
-        try:
-            mins = int(data.get("t247_auto_sync_minutes") or 180)
-            config["t247_auto_sync_minutes"] = max(15, min(720, mins))
-        except Exception:
-            pass
     if "daily_digest_enabled" in data:
         config["daily_digest_enabled"] = bool(data.get("daily_digest_enabled"))
     if "daily_digest_hour" in data:
@@ -2685,7 +2651,12 @@ async def update_config_route(request: Request, data: dict = Body(...)):
 @app.get("/profile")
 async def get_profile():
     from nascent_checker import load_profile
+    import company as _company
     profile = load_profile()
+    profile.setdefault("company", {})["years_in_operation"] = _company.years_in_operation()
+    sig = profile["company"].get("signatory") or {}
+    if sig and not profile.get("authorised_signatory"):
+        profile["authorised_signatory"] = sig
     projects = profile.get("projects", []) or []
     if not profile.get("project_tabs"):
         grouped = {}
@@ -3176,7 +3147,6 @@ async def api_key_usage_map():
     return {
         "summary": "Gemini API keys are ONLY used for manual user-triggered actions. All background auto-tasks are rule-based (zero API cost).",
         "auto_background_no_api": [
-            {"name": "T247 Excel Sync", "schedule": "Every 180 min (configurable)", "endpoint": "/_internal/t247-sync", "api": False, "note": "Downloads Excel, classifies via rule-based keywords. Zero AI calls."},
             {"name": "Drive Backup", "schedule": "Every 5 min", "endpoint": "/_internal/drive-sync", "api": False, "note": "Saves DB JSON to Google Drive. No AI."},
             {"name": "Daily Digest", "schedule": "Daily at configured hour", "endpoint": "/_internal/daily-digest", "api": False, "note": "Builds email/WhatsApp digest from DB stats. No AI."},
         ],
@@ -3222,7 +3192,7 @@ async def test_ai_keys():
     from ai_analyzer import get_all_api_keys, GEMINI_MODELS, _is_key_cooling, _key_cooldown, _key_hash, _time_module
 
     PING_PROMPT = 'Reply with exactly: {"ok":true}'
-    TEST_MODEL  = "gemini-2.0-flash"   # fastest, cheapest ping
+    TEST_MODEL  = GEMINI_MODELS[0]   # first model in the active list
 
     keys = get_all_api_keys()
     if not keys:
@@ -3231,17 +3201,14 @@ async def test_ai_keys():
     results = []
     for idx, key in enumerate(keys):
         masked = key[:8] + "…" + key[-4:]
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{TEST_MODEL}:generateContent?key={key}"
-        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{TEST_MODEL}:generateContent"
         payload = _json.dumps({
             "contents": [{"parts": [{"text": PING_PROMPT}]}],
             "generationConfig": {"temperature": 0, "maxOutputTokens": 20}
         }).encode()
         req = urllib.request.Request(
             url, data=payload,
-            headers={"Content-Type": "application/json"}, method="POST"
+            headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST"
         )
         # Check cooldown first — don't waste a ping on a cooling key
         cooling = _is_key_cooling(key)
@@ -3313,195 +3280,6 @@ async def test_ai_keys():
         "note": "Each ping uses ~5 Gemini tokens. Cooling keys skipped — they exhausted all models."
     }
 
-def _t247_decode_jwt(token: str) -> dict:
-    """Decode JWT payload (no signature check — we trust T247's server)."""
-    try:
-        import base64 as _b64
-        payload_b64 = token.split(".")[1]
-        payload_b64 += "=" * (4 - len(payload_b64) % 4)
-        return json.loads(_b64.b64decode(payload_b64).decode("utf-8"))
-    except Exception:
-        return {}
-
-def _t247_api_headers(token: str) -> dict:
-    return {
-        "accept": "*/*",
-        "authorization": f"Bearer {token}",
-        "content-type": "application/json",
-        "origin": "https://www.tender247.com",
-        "referer": "https://www.tender247.com/",
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
-    }
-
-# Confirmed from browser DevTools (F12): exact service name and path
-_T247_LOGIN_URL = "https://t247_api.tender247.com/apigateway/T247ApiTender/api/auth/login"
-_T247_USER_QUERY_URL = "https://t247_api.tender247.com/apigateway/T247ApiTender/api/auth/user-login-query"
-_T247_LOGIN_ENDPOINTS = [_T247_LOGIN_URL]  # kept for probe endpoint compatibility
-
-def _t247_auto_login(cfg: dict) -> str:
-    """Login to T247 with stored email+password. Two-step: login → user-login-query."""
-    import requests as _req
-    email = str(cfg.get("t247_email", "") or cfg.get("t247_username", "") or "").strip()
-    password = str(cfg.get("t247_password", "") or "").strip()
-    if not email or not password:
-        raise ValueError("T247 credentials not saved. Go to Settings → T247 Connection and enter your email + password.")
-
-    login_headers = {
-        "accept": "application/json, text/plain, */*",
-        "content-type": "application/json",
-        "origin": "https://www.tender247.com",
-        "referer": "https://www.tender247.com/auth",
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
-    }
-
-    # Step 1 — authenticate, get initial JWT
-    # verify=False required: t247_api.tender247.com has underscore — SSL cert hostname mismatch
-    try:
-        import urllib3
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = _req.post(
-            _T247_LOGIN_URL,
-            json={"email_id": email, "password": password},
-            headers=login_headers,
-            timeout=20,
-            verify=False,
-        )
-    except _req.exceptions.ConnectionError as e:
-        raise ValueError(f"Cannot reach T247 login server: {e}")
-    except _req.exceptions.Timeout:
-        raise ValueError("T247 login request timed out.")
-
-    if resp.status_code == 401:
-        raise ValueError("T247 login failed — wrong email or password. Check credentials in Settings.")
-    if resp.status_code != 200:
-        raise ValueError(f"T247 login failed (HTTP {resp.status_code}): {resp.text[:200]}")
-
-    try:
-        data = resp.json()
-    except Exception:
-        raise ValueError(f"T247 login returned non-JSON: {resp.text[:200]}")
-
-    # Extract token — T247 returns it in data.token or top-level token
-    token = (
-        (data.get("data") or {}).get("token")
-        or (data.get("data") or {}).get("accessToken")
-        or data.get("token")
-        or data.get("accessToken")
-        or data.get("access_token")
-        or data.get("jwtToken")
-        or ""
-    )
-    if not token and isinstance(data.get("data"), str) and len(data["data"]) > 20:
-        token = data["data"]
-    token = str(token).strip()
-    if token.lower().startswith("bearer "):
-        token = token[7:].strip()
-    if not token or len(token) < 20:
-        raise ValueError(f"T247 login succeeded but no token in response: {str(data)[:300]}")
-
-    jwt_payload = _t247_decode_jwt(token)
-    user_id = jwt_payload.get("UserId") or jwt_payload.get("user_id")
-    company_service_ids = jwt_payload.get("CompanyServiceids") or []
-    company_service_id = company_service_ids[0] if company_service_ids else 1
-
-    # Step 2 — user-login-query (gets subscription/query data, refreshes session)
-    query_id = None
-    try:
-        q_headers = {**login_headers, "authorization": f"Bearer {token}"}
-        q_resp = _req.post(
-            _T247_USER_QUERY_URL,
-            json={"user_id": user_id, "company_service_id": company_service_id, "is_grace": False},
-            headers=q_headers,
-            timeout=20,
-            verify=False,
-        )
-        if q_resp.status_code == 200:
-            q_data = q_resp.json()
-            query_id = (
-                (q_data.get("data") or {}).get("query_id")
-                or (q_data.get("data") or {}).get("queryId")
-                or q_data.get("query_id")
-                or q_data.get("queryId")
-            )
-            print(f"T247 user-login-query OK — query_id={query_id}")
-        else:
-            print(f"T247 user-login-query non-200: {q_resp.status_code} {q_resp.text[:120]}")
-    except Exception as e:
-        print(f"T247 user-login-query failed (non-fatal): {e}")
-
-    # Persist everything
-    fresh_cfg = load_config()
-    fresh_cfg["t247_bearer_token"] = token
-    fresh_cfg["t247_email"] = email
-    fresh_cfg["t247_password"] = password
-    if user_id:
-        fresh_cfg["t247_user_id"] = user_id
-    if query_id:
-        fresh_cfg["t247_query_id"] = query_id
-    save_config(fresh_cfg)
-
-    exp_str = datetime.fromtimestamp(jwt_payload["exp"]).strftime("%d %b %H:%M") if jwt_payload.get("exp") else "?"
-    print(f"✅ T247 auto-login OK — user {user_id} exp {exp_str}")
-    return token
-
-
-
-def _t247_get_token(cfg: dict) -> str:
-    """Return valid T247 JWT — auto-login if missing or expired."""
-    import time as _t
-    token = str(cfg.get("t247_bearer_token", "") or "").strip()
-    if token:
-        payload = _t247_decode_jwt(token)
-        exp = payload.get("exp", 0)
-        # If token valid for >5 more minutes, use it
-        if not exp or _t.time() < (exp - 300):
-            return token
-        # Token expiring soon or expired — try auto-refresh if credentials present
-        has_creds = bool(
-            (cfg.get("t247_email") or cfg.get("t247_username"))
-            and cfg.get("t247_password")
-        )
-        if not has_creds:
-            exp_str = datetime.fromtimestamp(exp).strftime('%d %b %Y %H:%M') if exp else "unknown"
-            raise ValueError(f"T247 token expired at {exp_str}. Enter your email + password in Settings → T247 Connection to enable auto-refresh.")
-    else:
-        has_creds = bool(
-            (cfg.get("t247_email") or cfg.get("t247_username"))
-            and cfg.get("t247_password")
-        )
-        if not has_creds:
-            raise ValueError("T247 not connected. Go to Settings → T247 Connection and enter your email + password.")
-    # Auto-login with stored credentials
-    return _t247_auto_login(cfg)
-
-def _t247_merge_tenders(tenders: list) -> dict:
-    """Merge tender list into DB. Returns {added, updated}."""
-    db = load_db()
-    added = updated = 0
-    added_ids = []
-    updated_ids = []
-    for t in tenders:
-        tid = str(t.get("t247_id", "")).strip()
-        if not tid:
-            continue
-        if tid in db["tenders"]:
-            existing = db["tenders"][tid]
-            for field in ["ref_no","brief","tender_name","org_name","location","estimated_cost","estimated_cost_cr",
-                          "deadline","bid_submission_date","days_left","deadline_status","doc_fee","emd",
-                          "msme_exempt","msme_exemption","eligibility","checklist",
-                          "source","is_gem","state","stage"]:
-                if t.get(field) is not None:
-                    existing[field] = t[field]
-            db["tenders"][tid] = existing
-            updated += 1
-            updated_ids.append(tid)
-        else:
-            db["tenders"][tid] = t
-            added += 1
-            added_ids.append(tid)
-    save_db(db)
-    return {"added": added, "updated": updated, "added_ids": added_ids, "updated_ids": updated_ids}
-
 def _auto_score_tender_v1(tender: dict) -> dict:
     """Rule-based bid/no-bid scoring from Nascent profile."""
     try:
@@ -3564,176 +3342,10 @@ def _auto_score_tender_v1(tender: dict) -> dict:
     tender["reason"] = "; ".join(reasons[:4]) or "Rule-based profile fit scoring"
     return tender
 
-def _try_enrich_tender_from_t247(tender: dict):
-    """Best-effort enrichment: doc count + corrigendum hint from document list API."""
-    tid = str(tender.get("t247_id", "")).strip()
-    if not tid:
-        return
-    import requests as _req
-    t_id_num = tid if tid.isdigit() else re.sub(r"\D", "", tid)
-    if not t_id_num:
-        return
-    url = f"https://t247_api.tender247.com/apigateway/T247Tender/api/tender/tender-document-list/{t_id_num}"
-    headers = {
-        "accept": "application/json",
-        "content-length": "0",
-        "origin": "https://www.tender247.com",
-        "referer": "https://www.tender247.com/",
-        "user-agent": "Mozilla/5.0",
-    }
-    try:
-        resp = _req.post(url, headers=headers, timeout=20, verify=False)
-        if resp.status_code != 200:
-            return
-        data = resp.json()
-        items = data if isinstance(data, list) else (data.get("data") or data.get("result") or data.get("documents") or [])
-        if isinstance(items, dict):
-            items = [items]
-        doc_count = len(items or [])
-        tender["t247_doc_count"] = doc_count
-        tender["docs_available"] = doc_count > 0
-        corr = 0
-        for it in (items or []):
-            if not isinstance(it, dict):
-                continue
-            blob = json.dumps(it).lower()
-            if "corrig" in blob:
-                corr += 1
-        tender["corrigendum_count"] = corr
-        tender["has_corrigendum"] = corr > 0
-    except Exception:
-        return
-
-def _run_t247_sync_once() -> dict:
-    """Run one Tender247 sync and return merge summary."""
-    cfg = load_config()
-    token = _t247_get_token(cfg)
-    payload = _t247_decode_jwt(token)
-    user_id = int(payload.get("UserId") or cfg.get("t247_user_id") or 0)
-    query_id = int(cfg.get("t247_query_id") or 328890)
-
-    import requests as _req
-    headers = _t247_api_headers(token)
-    request_body = {
-        "tab_id": 2, "tender_id": 0, "tender_number": "", "search_text": "",
-        "refine_search_text": "", "tender_value_operator": 0,
-        "tender_value_from": 0, "tender_value_to": 0,
-        "publication_date_from": "", "publication_date_to": "",
-        "closing_date_from": "", "closing_date_to": "",
-        "search_by_location": False, "statezone_ids": "", "city_ids": "",
-        "state_ids": "", "organization_ids": "", "organization_name": "",
-        "sort_by": 1, "sort_type": 2, "page_no": 1, "record_per_page": 500,
-        "keyword_id": "", "mfa": "", "nameof_website": "",
-        "tender_typeid": 0, "is_tender_doc_uploaded": False,
-        "user_id": user_id, "user_email_service_query_id": query_id,
-        "exact_search": False, "exact_search_text": False,
-        "search_by_split_word": False, "product_id": "",
-        "organization_type_id": "", "sub_industry_id": "",
-        "search_by": 0, "guest_user_id": 0, "quantity": "",
-        "quantity_operator": 0, "msme_exemption": 0,
-        "startup_exemption": 0, "gem": 0, "mail_date": "",
-        "tab_status": 0, "is_ai_summary": False, "boq": 0,
-        "is_grace": False, "surety_bond": False, "limited_tender": False,
-    }
-
-    r = _req.post(
-        "https://t247_api.tender247.com/apigateway/T247Tender/api/tender/auth/tender-excel-download",
-        headers=headers, json=request_body, timeout=120, verify=False,
-    )
-    if r.status_code == 401:
-        raise ValueError("T247 token expired. Refresh token in Settings.")
-    if r.status_code == 403:
-        raise ValueError("T247 access denied. Check subscription/account access.")
-    if r.status_code != 200:
-        raise RuntimeError(f"T247 API returned HTTP {r.status_code}: {r.text[:300]}")
-
-    ct = r.headers.get("Content-Type", "")
-    xl_bytes = r.content
-    if "json" in ct:
-        resp_json = r.json()
-        dl_url = resp_json.get("url") or resp_json.get("file_url") or resp_json.get("download_url")
-        if not dl_url:
-            raise RuntimeError(f"T247 returned JSON instead of Excel: {str(resp_json)[:300]}")
-        r2 = _req.get(dl_url, headers=headers, timeout=120)
-        xl_bytes = r2.content
-
-    if len(xl_bytes) < 100:
-        raise RuntimeError(f"T247 returned empty file ({len(xl_bytes)} bytes)")
-
-    LATEST_EXCEL_FILE.write_bytes(xl_bytes)
-    tmp = Path(tempfile.mktemp(suffix=".xlsx", dir=str(TEMP_DIR)))
-    tmp.write_bytes(xl_bytes)
-    try:
-        tenders = process_excel(str(tmp))
-    finally:
-        try:
-            tmp.unlink()
-        except Exception:
-            pass
-
-    result = _t247_merge_tenders(tenders)
-    touched_ids = (result.get("added_ids", []) + result.get("updated_ids", []))[:120]
-    if touched_ids:
-        db = load_db()
-        changed = 0
-        for tid in touched_ids:
-            t = db.get("tenders", {}).get(tid, {})
-            if not t:
-                continue
-            _try_enrich_tender_from_t247(t)
-            if not t.get("bid_no_bid_done"):
-                t = _auto_score_tender_v1(t)
-            db["tenders"][tid] = t
-            changed += 1
-        if changed:
-            save_db(db)
-    return {
-        "status": "success",
-        "total": len(tenders),
-        "added": result["added"],
-        "updated": result["updated"],
-        "enriched": len(touched_ids),
-        "file_size_kb": len(xl_bytes) // 1024,
-        "source": "T247 API (real-time)",
-    }
-
-def _update_t247_sync_state(status: str, message: str = "", total: int = 0, added: int = 0, updated: int = 0):
-    with _t247_sync_lock:
-        _t247_sync_state["last_run_at"] = datetime.now().isoformat()
-        _t247_sync_state["last_status"] = status
-        _t247_sync_state["last_message"] = message
-        _t247_sync_state["last_total"] = int(total or 0)
-        _t247_sync_state["last_added"] = int(added or 0)
-        _t247_sync_state["last_updated"] = int(updated or 0)
-
-def _run_t247_sync_scheduler():
-    """Periodic Tender247 sync loop (manual trigger still available)."""
-    _time.sleep(60)
-    while not _t247_sync_stop.is_set():
-        try:
-            cfg = load_config()
-            enabled = bool(cfg.get("t247_auto_sync_enabled", True))
-            minutes = int(cfg.get("t247_auto_sync_minutes", 180) or 180)
-            minutes = max(15, min(720, minutes))
-            if enabled:
-                result = _run_t247_sync_once()
-                _update_t247_sync_state(
-                    "success",
-                    "auto sync completed",
-                    total=result.get("total", 0),
-                    added=result.get("added", 0),
-                    updated=result.get("updated", 0),
-                )
-            sleep_for = minutes * 60
-        except Exception as e:
-            _update_t247_sync_state("error", f"auto sync failed: {e}")
-            sleep_for = 600
-        _t247_sync_stop.wait(sleep_for)
-
 def _run_daily_digest_scheduler():
     """Generate email/whatsapp style digest daily at configured time."""
     _time.sleep(45)
-    while not _t247_sync_stop.is_set():
+    while not _bg_stop.is_set():
         try:
             cfg = load_config()
             enabled = bool(cfg.get("daily_digest_enabled", True))
@@ -3751,141 +3363,7 @@ def _run_daily_digest_scheduler():
             with _digest_lock:
                 _digest_state["status"] = "error"
                 _digest_state["error"] = str(e)
-        _t247_sync_stop.wait(55)
-
-@app.post("/t247/connect")
-async def t247_connect(data: dict = Body(...)):
-    """Save T247 email+password and immediately login to verify + store token."""
-    email = str(data.get("email", "") or "").strip()
-    password = str(data.get("password", "") or "").strip()
-    if not email or not password:
-        raise HTTPException(400, "Email and password are required.")
-    cfg = load_config()
-    cfg["t247_email"] = email
-    cfg["t247_password"] = password
-    cfg["t247_bearer_token"] = ""  # force fresh login
-    save_config(cfg)
-    try:
-        token = _t247_auto_login(cfg)
-        payload = _t247_decode_jwt(token)
-        import time as _t
-        exp = payload.get("exp", 0)
-        remaining_hrs = round((exp - _t.time()) / 3600, 1) if exp else 0
-        return {
-            "status": "connected",
-            "message": f"Connected — token valid for {remaining_hrs:.0f}h",
-            "user_id": payload.get("UserId"),
-            "bidder_name": payload.get("bidder_name", ""),
-            "email": email,
-            "expires_in_hours": remaining_hrs,
-            "expires_at": datetime.fromtimestamp(exp).strftime("%d %b %Y %H:%M") if exp else "",
-        }
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    except Exception as e:
-        raise HTTPException(502, f"T247 login error: {e}")
-
-
-@app.get("/t247/connection-status")
-async def t247_connection_status():
-    """Return current T247 connection state without triggering a login."""
-    import time as _t
-    cfg = load_config()
-    email = str(cfg.get("t247_email", "") or cfg.get("t247_username", "") or "").strip()
-    has_creds = bool(email and cfg.get("t247_password"))
-    token = str(cfg.get("t247_bearer_token", "") or "").strip()
-    if not token:
-        return {"status": "disconnected", "has_credentials": has_creds, "email": email,
-                "message": "Not connected." + (" Enter credentials in Settings." if not has_creds else " Click Connect.")}
-    payload = _t247_decode_jwt(token)
-    exp = payload.get("exp", 0)
-    if exp and _t.time() > exp:
-        remaining = round((_t.time() - exp) / 3600, 1)
-        return {"status": "expired", "has_credentials": has_creds, "email": email,
-                "message": f"Token expired {remaining:.1f}h ago. {'Auto-refresh on next sync.' if has_creds else 'Re-enter credentials.'}",
-                "expired_at": datetime.fromtimestamp(exp).strftime("%d %b %Y %H:%M")}
-    remaining_hrs = round((exp - _t.time()) / 3600, 1) if exp else 0
-    return {
-        "status": "connected",
-        "has_credentials": has_creds,
-        "email": email,
-        "user_id": payload.get("UserId"),
-        "bidder_name": payload.get("bidder_name", ""),
-        "expires_in_hours": remaining_hrs,
-        "expires_at": datetime.fromtimestamp(exp).strftime("%d %b %Y %H:%M") if exp else "",
-        "message": f"Connected — {remaining_hrs:.0f}h remaining",
-    }
-
-
-@app.get("/t247/probe-login")
-async def t247_probe_login():
-    """Probe candidate login URLs — find real endpoint by status code."""
-    import requests as _req
-    results = []
-    probe_headers = {
-        "accept": "application/json, text/plain, */*",
-        "content-type": "application/json",
-        "origin": "https://www.tender247.com",
-        "referer": "https://www.tender247.com/auth",
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/147.0.0.0 Safari/537.36",
-    }
-    probe_body = {"email": "probe@test.com", "password": "probe"}
-    found = []
-    for url in _T247_LOGIN_ENDPOINTS:
-        try:
-            r = _req.post(url, json=probe_body, headers=probe_headers, timeout=10)
-            is_json = "json" in r.headers.get("content-type", "")
-            preview = r.text[:300] if is_json else f"[HTML response, {len(r.text)} chars]"
-            entry = {"url": url, "status": r.status_code, "is_json": is_json, "response_preview": preview}
-            results.append(entry)
-            if r.status_code in (200, 401, 400) and is_json:
-                found.append(url)
-        except _req.exceptions.ConnectionError:
-            results.append({"url": url, "status": "ConnectionError", "is_json": False, "response_preview": "path not routed"})
-        except _req.exceptions.Timeout:
-            results.append({"url": url, "status": "Timeout", "is_json": False, "response_preview": ""})
-        except Exception as e:
-            results.append({"url": url, "status": "Error", "is_json": False, "response_preview": str(e)})
-    return {
-        "likely_login_endpoints": found,
-        "probe_results": results,
-        "hint": "likely_login_endpoints shows URLs that returned JSON with 200/401/400. Share this full result.",
-    }
-
-
-@app.get("/test-t247")
-async def test_t247():
-    return await t247_connection_status()
-
-@app.get("/t247-token-status")
-async def t247_token_status():
-    return await t247_connection_status()
-
-@app.post("/fetch-t247-excel")
-async def fetch_t247_excel(background_tasks: BackgroundTasks):
-    """Manual trigger for Tender247 sync."""
-    try:
-        result = _run_t247_sync_once()
-        _update_t247_sync_state(
-            "success",
-            "manual sync completed",
-            total=result.get("total", 0),
-            added=result.get("added", 0),
-            updated=result.get("updated", 0),
-        )
-        return result
-    except ValueError as e:
-        _update_t247_sync_state("error", str(e))
-        raise HTTPException(400, str(e))
-    except HTTPException:
-        raise
-    except Exception as e:
-        _update_t247_sync_state("error", str(e))
-        raise HTTPException(502, f"T247 sync failed: {e}")
-
-@app.post("/fetch-t247-excel/retry")
-async def retry_t247_sync():
-    return await fetch_t247_excel(BackgroundTasks())
+        _bg_stop.wait(55)
 
 @app.post("/ops/daily-digest/generate")
 async def generate_daily_digest():
@@ -3917,219 +3395,6 @@ async def download_daily_digest_text():
         filename=f"daily_digest_{datetime.now().strftime('%Y%m%d')}.txt",
         media_type="text/plain",
     )
-
-@app.get("/t247-sync-status")
-async def t247_sync_status():
-    cfg = load_config()
-    return {
-        "status": "success",
-        "auto_sync_enabled": bool(cfg.get("t247_auto_sync_enabled", True)),
-        "auto_sync_minutes": int(cfg.get("t247_auto_sync_minutes", 180) or 180),
-        **_t247_sync_state,
-    }
-
-def _t247_doc_download_headers(token: str = "") -> dict:
-    """Headers for documents.tender247.com — include Bearer if available."""
-    h = {
-        "accept": "application/json, text/plain, */*",
-        "origin": "https://www.tender247.com",
-        "referer": "https://www.tender247.com/",
-        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
-    }
-    if token:
-        h["authorization"] = f"Bearer {token}"
-    return h
-
-def _save_tender_doc_to_vault(t247_id: str, filename: str, content: bytes, mime: str, doc_hash: str = "") -> dict:
-    """Persist downloaded Tender247 document bundle in vault and link to tender."""
-    checksum = hashlib.sha256(content).hexdigest()
-    vault = _load_vault()
-    for item in vault:
-        if (
-            str(item.get("source")) == "t247"
-            and str(item.get("t247_id")) == str(t247_id)
-            and str(item.get("checksum")) == checksum
-        ):
-            return {k: v for k, v in item.items() if k != "b64"}
-
-    entry = {
-        "id": str(uuid.uuid4()),
-        "name": filename,
-        "category": "tender247",
-        "source": "t247",
-        "t247_id": str(t247_id),
-        "doc_hash": str(doc_hash or ""),
-        "checksum": checksum,
-        "size": len(content),
-        "uploaded_at": datetime.now().isoformat(),
-        "b64": base64.b64encode(content).decode(),
-        "mime": mime or "application/octet-stream",
-    }
-    vault.append(entry)
-    _save_vault(vault)
-
-    db = load_db()
-    tender = db.get("tenders", {}).get(str(t247_id), {})
-    attachments = tender.get("attachments", [])
-    attachments = [a for a in attachments if a.get("vault_id") != entry["id"]]
-    attachments.append({
-        "vault_id": entry["id"],
-        "name": entry["name"],
-        "source": "t247",
-        "uploaded_at": entry["uploaded_at"],
-        "size": entry["size"],
-        "mime": entry["mime"],
-    })
-    tender["attachments"] = attachments[-20:]
-    if doc_hash:
-        tender["t247_doc_hash"] = doc_hash
-    db.setdefault("tenders", {})[str(t247_id)] = tender
-    save_db(db)
-    return {k: v for k, v in entry.items() if k != "b64"}
-
-@app.get("/tender/{t247_id}/doc-download")
-async def download_tender_docs(t247_id: str):
-    """Download tender documents from T247 using auto-login token."""
-    import requests as _req, io as _io
-
-    safe_tid = re.sub(r"[^\w\-]", "_", str(t247_id))[:40]
-
-    # Get valid auth token (auto-login if needed)
-    cfg = load_config()
-    try:
-        token = _t247_get_token(cfg)
-    except ValueError as e:
-        raise HTTPException(401, str(e))
-
-    t_id_num = t247_id if str(t247_id).isdigit() else re.sub(r"\D", "", str(t247_id))
-
-    # Step 1: find stored doc hash for this tender
-    db = load_db()
-    tender = db.get("tenders", {}).get(t247_id, {})
-    doc_hash = (tender.get("t247_doc_hash") or tender.get("doc_hash")
-                or tender.get("document_hash") or "").strip()
-
-    # Step 2: fetch document list with auth token to get hash
-    if not doc_hash:
-        doc_list_url = f"https://t247_api.tender247.com/apigateway/T247Tender/api/tender/tender-document-list/{t_id_num}"
-        try:
-            r_list = _req.post(
-                doc_list_url,
-                headers=_t247_api_headers(token),
-                timeout=30,
-                verify=False,
-            )
-            if r_list.status_code == 401:
-                # Token rejected — force re-login once
-                try:
-                    token = _t247_auto_login(cfg)
-                    r_list = _req.post(doc_list_url, headers=_t247_api_headers(token), timeout=30, verify=False)
-                except Exception:
-                    pass
-            if r_list.status_code == 200:
-                d = r_list.json()
-                items = d if isinstance(d, list) else (
-                    d.get("data") or d.get("result") or d.get("documents") or d.get("list") or []
-                )
-                if isinstance(items, dict):
-                    items = [items]
-                for item in (items or []):
-                    if not isinstance(item, dict):
-                        continue
-                    h = (str(
-                        item.get("document_hash","") or item.get("doc_hash","")
-                        or item.get("download_hash","") or item.get("hash","")
-                        or item.get("documentHash","") or item.get("downloadHash","")
-                    ).strip())
-                    if h and len(h) >= 20:
-                        doc_hash = h
-                        tender["t247_doc_hash"] = doc_hash
-                        db["tenders"][t247_id] = tender
-                        save_db(db)
-                        break
-        except Exception as ex:
-            print(f"⚠️ Doc list fetch error for {t247_id}: {ex}")
-
-    if not doc_hash:
-        raise HTTPException(
-            404,
-            f"No documents found for tender {t247_id}. "
-            "The tender may not have uploaded documents on T247 yet."
-        )
-
-    # Step 3: download ZIP from documents.tender247.com using hash + auth
-    download_url = f"https://documents.tender247.com/tender/download-document-all/{doc_hash}"
-    try:
-        r = _req.get(download_url, headers=_t247_doc_download_headers(token), timeout=120)
-        if r.status_code == 401:
-            # Retry once with fresh login
-            try:
-                token = _t247_auto_login(cfg)
-                r = _req.get(download_url, headers=_t247_doc_download_headers(token), timeout=120)
-            except Exception:
-                pass
-    except Exception as e:
-        raise HTTPException(502, f"Document server unreachable: {e}")
-
-    if r.status_code == 304:
-        # Not Modified — shouldn't happen on fresh request but handle it
-        raise HTTPException(502, "T247 documents server returned 304 — try again")
-    if r.status_code != 200:
-        raise HTTPException(r.status_code, f"Document server returned HTTP {r.status_code}")
-
-    content = r.content
-    if not content or len(content) < 200:
-        raise HTTPException(404, f"Document file empty ({len(content)} bytes) — hash may be invalid")
-
-    from fastapi.responses import Response
-    ct_out = "application/zip"
-    fname = f"T247_{safe_tid}_docs.zip"
-    try:
-        if not zipfile.is_zipfile(_io.BytesIO(content)):
-            ct_out = r.headers.get("Content-Type", "application/octet-stream")
-            ext = ".zip" if "zip" in ct_out else ".pdf" if "pdf" in ct_out else ".bin"
-            fname = f"T247_{safe_tid}_docs{ext}"
-    except Exception:
-        pass
-
-    try:
-        _save_tender_doc_to_vault(
-            t247_id=t247_id,
-            filename=fname,
-            content=content,
-            mime=ct_out,
-            doc_hash=doc_hash,
-        )
-    except Exception as e:
-        print(f"⚠️ Vault save skipped for {t247_id}: {e}")
-
-    return Response(
-        content=content, media_type=ct_out,
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-    )
-
-@app.post("/tender/{t247_id}/store-doc-hash")
-async def store_doc_hash(t247_id: str, data: dict = Body(...)):
-    """Store a document hash for a tender (called from frontend when hash is known)."""
-    doc_hash = str(data.get("doc_hash", "")).strip()
-    if not doc_hash or len(doc_hash) < 32:
-        raise HTTPException(400, "Invalid doc_hash")
-    db = load_db()
-    if t247_id not in db.get("tenders", {}):
-        raise HTTPException(404, f"Tender {t247_id} not in database")
-    db["tenders"][t247_id]["t247_doc_hash"] = doc_hash
-    save_db(db)
-    return {"status": "ok", "t247_id": t247_id, "doc_hash": doc_hash}
-
-
-@app.post("/auto-download/{t247_id}")
-async def auto_download_tender(t247_id: str):
-    return await download_tender_docs(t247_id)
-
-@app.post("/tender/{t247_id}/auto-download")
-async def auto_download_tender_alias(t247_id: str):
-    return await download_tender_docs(t247_id)
-
 
 # ── TENDER UPDATE (alias for status) ─────────────────────────
 @app.post("/tender/{t247_id}/update")
@@ -4433,11 +3698,7 @@ async def tender_doc_download_local(t247_id: str):
     if not tender.get("bid_no_bid_done"):
         raise HTTPException(404, "No analysis found for this tender — run Analyse first.")
     try:
-        generator = BidDocGenerator()
-        safe_no = re.sub(r'[^\w\-]', '_', tender.get("tender_no", t247_id))[:50]
-        fname = f"BidNoBid_{safe_no}.docx"
-        out_path = str(OUTPUT_DIR / fname)
-        generator.generate(tender, out_path)
+        fname, out_path = _analysis_report({**tender, "t247_id": t247_id})
         return FileResponse(
             path=out_path,
             filename=fname,
@@ -4729,7 +3990,7 @@ async def get_compliance_alerts():
     # POA
     poa = str(co.get("poa_validity", "") or "")
     if poa and "-" in poa:
-        _check("POA — Hitesh Patel (CAO)", poa.split("-")[-1].strip(), "Authorization", 120)
+        _check(f"POA — {(co.get('signatory') or {}).get('name', 'Authorised signatory')}", poa.split("-")[-1].strip(), "Authorization", 120)
 
     # Certificates
     for key, label in [("cmmi","CMMI Level 3"), ("iso_9001","ISO 9001:2015"),
@@ -4846,7 +4107,7 @@ async def get_portal_links():
         {"name":"GeM — Government eMarketplace","url":"https://gem.gov.in","type":"Central","tag":"PRIMARY","desc":"Central Govt marketplace — Bids, Custom Bids, Reverse Auction","icon":"🏛"},
         {"name":"CPPP eProcure","url":"https://eprocure.gov.in/eprocure/app","type":"Central","tag":"PRIMARY","desc":"Central Public Procurement Portal — NIT / RFP downloads","icon":"📋"},
         {"name":"NIC eProcurement","url":"https://eprocurement.gov.in","type":"Central","tag":"PORTAL","desc":"NIC eProcurement gateway — 30+ state portals connected","icon":"🔗"},
-        {"name":"Tender247 (subscribed)","url":"https://www.tender247.com","type":"Aggregator","tag":"ACTIVE","desc":"Auto-synced to this system every 3 hrs via subscription","icon":"⚡"},
+        {"name":"Tender247","url":"https://www.tender247.com","type":"Aggregator","tag":"MANUAL","desc":"Download the Excel export and upload it via Import Excel","icon":"⚡"},
         {"name":"BidAssist","url":"https://www.bidassist.com","type":"Aggregator","tag":"ALT","desc":"Cross-validation aggregator — compare missed tenders","icon":"🔍"},
         {"name":"TenderTiger","url":"https://www.tendertiger.com","type":"Aggregator","tag":"ALT","desc":"Alternative aggregator with email alerts","icon":"🐯"},
         {"name":"GeM Seller Dashboard","url":"https://seller.gem.gov.in","type":"GeM","tag":"OPS","desc":"Nascent seller catalog, bid submissions, order management","icon":"🛒"},
@@ -4953,13 +4214,12 @@ async def get_portal_sync_status():
     cfg = load_config()
     return {
         "portals": [
-            {"name": "Tender247", "status": "active" if cfg.get("t247_jwt") or cfg.get("t247_username") else "not_configured",
-             "last_sync": cfg.get("t247_last_sync",""), "auto": True, "interval_min": cfg.get("t247_auto_sync_minutes",180)},
+            {"name": "Tender247", "status": "manual_import", "url": "https://www.tender247.com", "auto": False},
             {"name": "GeM Portal", "status": "manual_link", "url": "https://gem.gov.in", "auto": False},
             {"name": "CPPP eProcure", "status": "manual_link", "url": "https://eprocure.gov.in", "auto": False},
             {"name": "NIC eProcurement", "status": "manual_link", "url": "https://eprocurement.gov.in", "auto": False},
         ],
-        "note": "T247 is auto-synced. Other portals require manual download + import via /import-excel."
+        "note": "All portals: download the tender Excel / documents and upload them here (Import Excel / Analyse)."
     }
 
 # ══ CORRIGENDUM SCAN ══════════════════════════════════════════════════════════

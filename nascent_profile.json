@@ -1,29 +1,90 @@
 {
+  "_note": "Single source of company facts for the whole app. Edit here (or in Company Profile page). Fields ending _confirm are open conflicts — the app shows them highlighted.",
+  "_updated": "29-Nov-2026",
   "company": {
     "name": "Nascent Info Technologies Pvt. Ltd.",
+    "legal_name": "Nascent Info Technologies Private Limited",
+    "legal_status": "Private Limited Company",
     "cin": "U72200GJ2006PTC048723",
     "pan": "AACCN3670J",
     "gstin": "24AACCN3670J1ZG",
     "udyam": "UDYAM-GJ-01-0007420",
+    "udyam_note": "Micro/Small — confirm category before claiming MSE relaxation",
     "msme": true,
-    "legal_status": "Private Limited Company",
+    "incorporated": "18-07-2006",
     "year_of_incorporation": 2006,
-    "years_in_operation": 19,
+    "years_in_operation": null,
+    "years_in_operation_note": "Calculated automatically from the incorporation date",
     "type": "IT / GIS / Smart City Solutions Provider",
-    "address": "A-805, Shapath IV, SG Highway, Prahlad Nagar, Ahmedabad, Gujarat 380015",
+    "intro": "a CMMI V2.0 Level 3 and ISO certified IT & GIS solutions company based in Ahmedabad",
+    "address": "AF 1, Shapath IV, Opp. Karnavati Club, S.G. Highway, Ahmedabad – 380051, Gujarat",
+    "address_long": "AF-1, Shapath IV, Opp. Karnavati Club Road, Sarkhej-Gandhinagar Highway, Prahlad Nagar, Ahmedabad, Gujarat – 380 051",
+    "address_retired": [
+      "A-805",
+      "380015"
+    ],
+    "city": "Ahmedabad",
+    "state": "Gujarat",
+    "phone": "+91-79-40321200",
+    "fax": "+91-79-40321203",
     "email": "info@nascentinfo.com",
     "tender_email": "nascent.tender@nascentinfo.com",
     "website": "www.nascentinfo.com",
-    "phone": "+91-79-40200400",
-    "city": "Ahmedabad",
-    "state": "Gujarat",
+    "bank": {
+      "name": "Bank of India",
+      "solvency_last": "₹30,00,000 — Ref SGH/ADV/PP/25-26/56 dt 25-03-2026"
+    },
+    "ca": {
+      "firm": "C. R. Sharedalal & Co., Chartered Accountants",
+      "frn": "109943W",
+      "partner": "Anuj J. Sharedalal",
+      "membership": "138022",
+      "udin_turnover": "25138022BMJAWK5861",
+      "cert_date": "05-11-2025"
+    },
+    "directors": [
+      {
+        "name": "Maulik Parindu Bhagat",
+        "role": "Managing Director"
+      },
+      {
+        "name": "Bhavya Maulikbhai Bhagat",
+        "role": "Director"
+      },
+      {
+        "name": "Reetaben Parindubhai Bhagat",
+        "role": "Director"
+      }
+    ],
+    "md": "Maulik Parindu Bhagat",
+    "signatory": {
+      "name": "Hitesh Patel",
+      "designation": "Chief Administrative Officer",
+      "role": "Authorised signatory (POA holder)",
+      "mobile": "9099011792",
+      "email": "hitesh.patel@nascentinfo.com",
+      "poa_last": "Board Resolution 25-03-2026; notarised POA stamp IN-GJ37382096937766Y; bid-specific POA needed per tender unless RFP accepts a general one"
+    },
     "authorised_signatory": "Hitesh Patel, Chief Administrative Officer",
-    "md": "Maulik Bhagat",
-    "poa_validity": "01/04/2025 - 31/03/2026",
-    "poa_alert": "!! POA EXPIRES 31-MAR-2026 \u2014 RENEW IMMEDIATELY BEFORE SUBMITTING ANY BID !!"
+    "poa_validity": "Board Resolution 25-03-2026 — bid-specific POA needed per tender unless the RFP accepts a general one",
+    "poa_alert": "",
+    "contact_person": {
+      "name": "Parthav Thakkar",
+      "designation": "Bid Executive",
+      "email": "parthav.thakkar@nascentinfo.com",
+      "mobile": "9825607391",
+      "mobile_CONFIRM": "SMC bid (Mar-2026) printed 8000100505 — confirm which is current"
+    },
+    "hr_signatory": {
+      "name": "Jyoti Dhanwani",
+      "designation": "Head – People Operations"
+    },
+    "stack_note": "Java, PostgreSQL / PostGIS, GeoServer-class OGC services, CityLayers, Adobe AEM. Not in stack: .NET / MS SQL — confirm case by case."
   },
   "finance": {
     "turnover_by_year": {
+      "2017-18": 21.41,
+      "2018-19": 20.69,
       "2019-20": 17.42,
       "2020-21": 9.17,
       "2021-22": 20.42,
@@ -31,13 +92,33 @@
       "2023-24": 16.36,
       "2024-25": 18.83
     },
-    "avg_turnover_last_2_fy": 17.6,
+    "turnover_exact_inr": {
+      "2022-23": {
+        "inr": 163556220,
+        "words": "Rupees Sixteen Crore Thirty-Five Lakh Fifty-Six Thousand Two Hundred Twenty Only"
+      },
+      "2023-24": {
+        "inr": 163605350,
+        "words": "Rupees Sixteen Crore Thirty-Six Lakh Five Thousand Three Hundred Fifty Only"
+      },
+      "2024-25": {
+        "inr": 188345170,
+        "words": "Rupees Eighteen Crore Eighty-Three Lakh Forty-Five Thousand One Hundred Seventy Only"
+      }
+    },
+    "turnover_note": "CA-certified figures (UDIN 25138022BMJAWK5861). FY 2025-26 audited turnover not yet on record.",
+    "avg_turnover_last_2_fy": 17.59,
     "avg_turnover_last_3_fy": 17.18,
     "avg_turnover_last_5_fy": 16.23,
     "net_worth_cr": 26.09,
+    "net_worth_inr": 260856000,
+    "net_worth_confirm": "₹26.09 Cr (CA cert) vs ₹21.63 Cr in another record",
     "solvency_available": true,
-    "solvency_amount_cr": 2.61,
-    "ca_name": "Anuj J. Sharedalal"
+    "solvency_amount_cr": 0.3,
+    "solvency_last": "₹30,00,000 — Ref SGH/ADV/PP/25-26/56 dt 25-03-2026",
+    "banker": "Bank of India",
+    "ca_name": "Anuj J. Sharedalal",
+    "ca_firm": "C. R. Sharedalal & Co., Chartered Accountants"
   },
   "certifications": {
     "cmmi": {
@@ -47,7 +128,8 @@
       "valid_from": "14-Dec-2023",
       "valid_to": "19-Dec-2026",
       "status": "ACTIVE",
-      "issuer": "CUNIX Infotech Pvt. Ltd."
+      "issuer": "CUNIX Infotech Pvt. Ltd.",
+      "alert": "Expires 19-Dec-2026 — flag on every bid whose validity or award date crosses this date"
     },
     "iso_9001": {
       "standard": "ISO 9001:2015",
@@ -71,7 +153,8 @@
       "valid_from": "09-Sep-2025",
       "valid_to": "08-Sep-2028",
       "status": "ACTIVE",
-      "issuer": "International Quality Certification Services UK Ltd"
+      "issuer": "International Quality Certification Services UK Ltd",
+      "confirm": "Certificate number / validity not on the verified record — confirm before printing in forms"
     },
     "ogc": {
       "standard": "OGC Compliance - CityLayers 2.0",
@@ -84,18 +167,48 @@
     "msme_udyam": true,
     "sap_partner": false,
     "oracle_partner": false,
-    "esri_partner": false
+    "esri_partner": false,
+    "iso_42001": {
+      "standard": "ISO/IEC 42001:2023 (AI Management System)",
+      "cert_no": "26ZOZI0844AI",
+      "valid_from": "05-08-2026",
+      "valid_to": "04-08-2029",
+      "status": "ACTIVE",
+      "note": "Use wherever an AI / AI-ML / AI-management certificate is asked or scored. Does not replace AI deployment project experience."
+    }
   },
   "employees": {
-    "total_listed": 66,
-    "total_confirmed": 67,
+    "total_confirmed": 52,
+    "as_on": "28-Oct-2026 (HR list)",
+    "source": "HR Employee Data sheet (Drive file 1jsdroLZjW_JP2NSI-IT2j5wshNu7ihum) — always prefer the live sheet",
+    "category_1_degree": 15,
+    "category_1_technical": 12,
+    "bca_or_graduate_dca": 4,
+    "cs_it_science_graduates": 7,
+    "others": 26,
     "gis_staff": 11,
-    "it_dev_staff": 21
+    "it_dev_staff": 21,
+    "gis_it_split_confirm": "GIS / IT-dev split carried from the older profile — re-count from the live HR sheet",
+    "count_conflict": "52 on rolls (HR 28-Oct-2026) vs 102 on Udyam vs 66 in an older audit",
+    "left_nascent": [
+      "Krishnakant Kumar",
+      "Dr. Prashant Persai",
+      "Devanshi Trivedi",
+      "Premal Rana",
+      "Rahul Kanani",
+      "Satish Chaurasia",
+      "Aishwarya Soni",
+      "Grishma Patel",
+      "Yash Doshi",
+      "Jesal Zala",
+      "Pavan Desai",
+      "Tushar Parmar"
+    ]
   },
   "technology": {
     "gis": [
       "QGIS",
-      "ArcGIS (use only \u2014 not authorised reseller)",
+      "ArcGIS (use only — not authorised reseller)",
       "GeoServer",
       "PostGIS",
       "CityLayers 2.0",
@@ -155,7 +268,7 @@
     },
     {
       "name": "Smart City GIS + ERP + Smart Address",
-      "client": "Pimpri-Chinchwad Smart City Ltd.",
+      "client": "Pimpri-Chinchwad Smart City Limited (PCSCL)",
       "client_type": "Govt - Smart City SPV",
       "state": "Maharashtra",
       "tags": [
@@ -170,7 +283,33 @@
       "value_cr": 61.19,
       "mobile_gis": true,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "project_full_name": "Integrated GIS Enabled ERP Solution, Smart Address, Licensing & DSS for PCSCL",
+      "client_address": "Auto Cluster Building, 2nd Floor, Plot No. C-181, MIDC, Chinchwad, Pune – 411019, Maharashtra",
+      "authority": "Shri. Kiranraj Yadav, Joint Chief Executive Officer, PCSCL",
+      "authority_phone": "020-66333700",
+      "authority_email": "smartcity@pcmcindia.gov.in",
+      "contact": "Deepak Pawar, IT Officer, Pimpri-Chinchwad Municipal Corporation",
+      "work_order": "19/01/2021 — Work Order No. PCSCL/01/08/2020",
+      "start": "January 2021",
+      "go_live": "September 2025 (partial modules live)",
+      "om_period": "5 years (till 2030, extendable)",
+      "status_detail": "Ongoing — base map & property survey completed\nERP modules under implementation\n>70% CAPEX billed and paid",
+      "value_text": "₹112.66 Cr total contract (CAPEX ₹75.97 Cr + OPEX ₹36.68 Cr)",
+      "description": "GIS base mapping (184 sq km) using satellite imagery, terrestrial & mobile LiDAR\nproperty survey & geo-tagging of 6,04,295 properties\nERP integrations\nsmart addressing\ndashboards\nMobile GIS App (Android/iOS)\nWeb GIS Portal\nAMC support",
+      "components": [
+        "Web GIS",
+        "Mobile GIS (Android/iOS)",
+        "GIS–municipal systems integration",
+        "Data migration & validation",
+        "WMS/WFS/REST APIs",
+        "Role-based access",
+        "Dashboards",
+        "Training",
+        "AMC"
+      ],
+      "consortium_detail": "Consortium with Atos/Eviden (lead)",
+      "value_confirm": "Project register shows ₹61.19 Cr — confirm whether that is Nascent's share or a different scope. Use the figure the RFP's counting rule allows (total vs. bidder share)."
     },
     {
       "name": "Public Geo Portal & GIS Mobile App (KVIC)",
@@ -188,7 +327,8 @@
       "value_cr": 5.15,
       "mobile_gis": true,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "value_confirm": "Value not on the verified project register — confirm against the work order before quoting"
     },
     {
       "name": "Integrated Tourism Platform",
@@ -207,11 +347,12 @@
       "value_cr": 9.31,
       "mobile_gis": false,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "value_confirm": "Value not on the verified project register — confirm against the work order before quoting"
     },
     {
       "name": "GIS Base Map Creation & Survey",
-      "client": "Junagadh Municipal Corporation",
+      "client": "Junagadh Municipal Corporation (JuMC)",
       "client_type": "Govt - ULB",
       "state": "Gujarat",
       "tags": [
@@ -225,11 +366,35 @@
       "value_cr": 9.78,
       "mobile_gis": false,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "project_full_name": "GIS Base Map Creation, Survey, Supply, Implementation & Post-Implementation Support for JuMC",
+      "client_address": "\"Swami Vivekanand Bhavan\", Azad Chowk, Junagadh – 362001, Gujarat",
+      "authority": "Viral Joshi, Superintendent, House Tax Department, JuMC",
+      "authority_phone": "0285-2622089",
+      "authority_email": "municipalcorporationjund@yahoo.co.in",
+      "contact": "Viral Joshi, Superintendent, House Tax Department",
+      "work_order": "30/07/2024 — contract signed",
+      "start": "August 2024",
+      "go_live": "Go-Live certificate drafted for JuMC (see Drive) — confirm issue date",
+      "om_period": "5 years",
+      "status_detail": "CONFIRM current status before use",
+      "value_text": "₹9,78,94,200 (Implementation ₹2.13 Cr · IT Infra & COTS ₹1.36 Cr · Software Licence ₹1.03 Cr · Survey ₹3.21 Cr · AMC/O&M ₹2.03 Cr)",
+      "description": "GIS base map for JuMC jurisdiction\nsatellite imagery procurement\nDGPS survey\nproperty survey in batches (~20,000 properties per batch)\nGIS layers\nWeb GIS application\nMobile GIS application (Android/iOS)\ntraining\n5-year AMC",
+      "components": [
+        "Base map (HRSI)",
+        "DGPS survey",
+        "Property survey",
+        "Web GIS",
+        "Mobile GIS (Android/iOS)",
+        "Layers & thematic maps",
+        "APIs",
+        "Training",
+        "AMC"
+      ]
     },
     {
       "name": "GIS + Property Survey + Integration",
-      "client": "Vadodara Municipal Corporation",
+      "client": "Vadodara Municipal Corporation (VMC) & Vadodara Smart City Development Ltd",
       "client_type": "Govt - ULB",
       "state": "Gujarat",
       "tags": [
@@ -243,7 +408,31 @@
       "value_cr": 20.5,
       "mobile_gis": false,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "project_full_name": "Implementation of Web Based Geographical Information System for Vadodara Municipal Corporation",
+      "client_address": "IT Department, Khanderao Market Building, Palace Road, Vadodara – 390209, Gujarat",
+      "authority": "Manish Bhatt, General Manager (IT), Vadodara Smart City Development Ltd",
+      "authority_phone": "(0265) 2435646",
+      "authority_email": "N/A",
+      "contact": "Manish Bhatt, General Manager (IT)",
+      "work_order": "24/09/2015 — WO IT/15-16/551\nAmendment IT/15-16/665 dt 28/10/2015",
+      "start": "September 2015",
+      "go_live": "December 2021",
+      "om_period": "3 years (till 2024)",
+      "status_detail": "Completed — O&M closed",
+      "value_text": "₹20,50,02,536 (Grand total ₹20.60 Cr less ₹10 lakh discount\n838 man-months)",
+      "description": "GIS base map (~160 sq km) from 0.3 m satellite imagery & DGPS\n70 GIS layers\ndoor-to-door property assessment survey (~7 lakh properties, 5.75 lakh approved polygons)\nWeb GIS applications\nintegration with ERP, ICCC, SWM, HMIS, environment monitoring\nGIS data centre & lab\ntraining\nO&M",
+      "components": [
+        "Base map",
+        "70 layers",
+        "Property survey ~7 lakh",
+        "Web GIS",
+        "ERP/ICCC/SWM integration",
+        "GIS data centre",
+        "Security & backup",
+        "Training",
+        "O&M"
+      ]
     },
     {
       "name": "GIS + Utility Mapping + Survey",
@@ -261,7 +450,8 @@
       "value_cr": 4.2,
       "mobile_gis": true,
       "web_gis": true,
-      "central_server": true
+      "central_server": true,
+      "value_confirm": "Value not on the verified project register — confirm against the work order before quoting"
     },
     {
       "name": "Smart Heritage App + Kiosk",
@@ -278,7 +468,8 @@
       "value_cr": 4.72,
       "mobile_gis": true,
       "web_gis": false,
-      "central_server": false
+      "central_server": false,
+      "value_confirm": "Value not on the verified project register — confirm against the work order before quoting"
     },
     {
       "name": "CEICED Total Computerization & O&M",
@@ -296,7 +487,8 @@
       "value_cr": 3.59,
       "mobile_gis": false,
       "web_gis": false,
-      "central_server": false
+      "central_server": false,
+      "value_confirm": "Value not on the verified project register — confirm against the work order before quoting"
     }
   ],
   "bid_rules": {
@@ -459,10 +651,47 @@
     ],
     "min_project_value_cr": 0.25,
     "max_project_value_cr": 100,
-    "msme_note": "Nascent is MSME \u2014 always raise EMD exemption query if EMD > 0",
-    "poa_note": "Always verify POA validity (Hitesh Patel) before signing bid documents \u2014 expires 31-Mar-2026",
+    "msme_note": "Nascent is MSME — always raise EMD exemption query if EMD > 0",
+    "poa_note": "Always verify POA validity (Hitesh Patel) before signing bid documents — expires 31-Mar-2026",
     "do_not_bid_remarks": {
       "no supply of furniture": "Added via chat"
     }
-  }
+  },
+  "contacts": {
+    "bid_team_cc": [
+      "pillappan.karuppiah@nascentinfo.com",
+      "anil.mishra@nascentinfo.com"
+    ],
+    "heads_names": {
+      "pillappan.karuppiah@nascentinfo.com": "Pillappan Karuppiah – President",
+      "anil.mishra@nascentinfo.com": "Anil Mishra – Head of Sales"
+    },
+    "accounts_to": [
+      "hitesh.patel@nascentinfo.com",
+      "premal.joshi@nascentinfo.com",
+      "accounts@nascentinfo.com"
+    ],
+    "never_cc": [
+      "shrushti.jadawala@nascentinfo.com"
+    ],
+    "left_nascent_emails": [
+      "krishnakant.kumar@nascentinfo.com",
+      "prashant.persai@nascentinfo.com",
+      "devanshi.trivedi@nascentinfo.com",
+      "premal.rana@nascentinfo.com"
+    ]
+  },
+  "data_conflicts": [
+    "Parthav's mobile: 9825607391 vs 8000100505 (SMC bid Mar-2026)",
+    "PCSCL value: Rs 61.19 Cr (register) vs Rs 112.66 Cr total contract (consortium) — quote per RFP counting rule",
+    "Net worth FY24-25: Rs 26.09 Cr (CA cert) vs Rs 21.63 Cr (another record)",
+    "ISO 20000-1:2018 certificate number / validity not on verified record",
+    "Employee count: 52 on rolls vs 102 Udyam vs 66 older audit",
+    "Heads mail 'To' empty since Krishnakant left"
+  ],
+  "time_alerts": [
+    "CMMI V2.0 L3 expires 19-Dec-2026",
+    "Solvency certificate last issued 25-03-2026 — check RFP age rule",
+    "FY 2025-26 audited turnover not yet on record"
+  ]
 }

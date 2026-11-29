@@ -7,10 +7,10 @@ TESTS = [
     ("GET", "/health", None),
     ("GET", "/dashboard", None),
     ("GET", "/analytics", None),
-    ("POST", "/bid-result", {"t247_id": "SMOKE1", "outcome": "Won"}),
-    ("POST", "/tender/SMOKE1/technical-proposal", {}),
-    ("POST", "/tender/SMOKE1/merge-pdf", {}),
-    ("POST", "/tender/SMOKE1/auto-download", {}),
+    ("GET", "/profile", None),
+    ("GET", "/diagnose", None),
+    ("GET", "/tender/DOES-NOT-EXIST", None),   # must be 404, never 500
+    # read-only on purpose — the old version wrote a fake tender "SMOKE1" into the live DB
 ]
 
 
