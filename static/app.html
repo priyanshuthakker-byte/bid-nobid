@@ -32,6 +32,12 @@
     <div class="page" id="page"><div class="empty">Loading…</div></div>
   </main>
 </div>
+<button class="ask-fab" id="ask-fab" title="Ask the bid assistant">💬 Ask</button>
+<aside class="ask" id="ask" hidden>
+  <div class="ask-head"><b>Bid assistant</b><span class="muted small" id="ask-mode"></span><button class="btn link" id="ask-x" aria-label="Close">✕</button></div>
+  <div class="ask-log" id="ask-log"><div class="muted small">Ask about tenders, deadlines, eligibility or Nascent's data — e.g. “GIS tenders due this week”, “our CMMI validity”, “average turnover last 3 years”.</div></div>
+  <form class="ask-form" id="ask-form"><input id="ask-in" placeholder="Type a question…" autocomplete="off"><button class="btn primary">Send</button></form>
+</aside>
 <div id="modal-root"></div>
 <script src="/assets/app.js?v=8.0"></script>
 </body>

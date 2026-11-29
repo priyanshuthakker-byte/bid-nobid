@@ -229,9 +229,8 @@ def check_admin(request: Request):
     token = request.headers.get("X-Admin-Token", "") or request.query_params.get("token", "")
     if token == ADMIN_TOKEN:
         return
-    import auth as _auth   # a signed-in team member may open settings too
-    tok = request.cookies.get(_auth.COOKIE, "")
-    if tok and _auth.read_token(tok):
+    import auth as _auth   # with the team password ON, a signed-in member may open settings too
+    if _auth.is_signed_in_member(request):
         return
     raise HTTPException(403, "Admin token required. Set X-Admin-Token header.")
 
@@ -2685,6 +2684,10 @@ def get_config_route(request: Request):
     if key and key not in keys:
         keys = [key] + keys
     groq_key = config.get("groq_api_key", "")
+    # raw key values only for the admin token; team sessions get previews
+    if (request.headers.get("X-Admin-Token", "") or request.query_params.get("token", "")) != ADMIN_TOKEN or not ADMIN_TOKEN:
+        _mask = lambda k: (k[:6] + "…" + k[-4:]) if k else ""
+        key, keys, groq_key = _mask(key), [_mask(k) for k in keys], _mask(groq_key)
     return {
         "gemini_api_key_set": bool(key),
         "gemini_api_key": key,

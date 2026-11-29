@@ -68,3 +68,43 @@ class V2FlowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenModeTests(unittest.TestCase):
+    """No TEAM_PASSWORD: app is open, name is optional, secrets never leak."""
+
+    def test_open_mode(self):
+        os.environ.pop("TEAM_PASSWORD", None)
+        from fastapi.testclient import TestClient
+        import main
+        c = TestClient(main.app)
+        self.assertEqual(c.get("/api/v2/today").status_code, 200)
+        self.assertFalse(c.get("/api/v2/me").json()["login_required"])
+        c.post("/api/v2/login", json={"name": "Parthav"})
+        self.assertEqual(c.get("/api/v2/me").json()["name"], "Parthav")
+        # a name cookie is not an admin credential
+        if main.ADMIN_TOKEN:
+            self.assertEqual(c.get("/config-full").status_code, 403)
+
+
+class OutcomeTests(unittest.TestCase):
+    def test_outcome_cleared_and_award_value(self):
+        os.environ.pop("TEAM_PASSWORD", None)
+        from fastapi.testclient import TestClient
+        import main
+        c = TestClient(main.app)
+        db = main.load_db()
+        tid = "TEST-V2-OUT"
+        db["tenders"][tid] = {"t247_id": tid, "brief": "x", "deadline": "31-12-2099", "estimated_cost_cr": "5", "status": "Submitted"}
+        main.save_db(db)
+        try:
+            c.post(f"/api/v2/tender/{tid}", json={"status": "Won", "outcome": "Won", "outcome_value": "7.5"})
+            r = c.get("/api/v2/results").json()
+            self.assertEqual(r["won"], 1)
+            self.assertEqual(r["won_value_cr"], 7.5)
+            c.post(f"/api/v2/tender/{tid}", json={"status": "Under Evaluation"})
+            self.assertEqual(c.get("/api/v2/results").json()["won"], 0)
+        finally:
+            db = main.load_db()
+            db["tenders"].pop(tid, None)
+            main.save_db(db)

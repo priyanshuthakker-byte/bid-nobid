@@ -21,7 +21,11 @@
 const f = document.getElementById('f'), err = document.getElementById('err');
 try { document.getElementById('name').value = localStorage.getItem('tiq_name') || ''; } catch (e) {}
 fetch('/api/v2/me').then(r => r.json()).then(d => {
-  if (d.login_required === false) document.getElementById('pwrow').style.display = 'none';
+  if (d.login_required === false) {
+    document.getElementById('pwrow').style.display = 'none';
+    document.getElementById('go').textContent = 'Continue';
+    document.querySelector('.login-card p.muted').textContent = 'Type your name so the team can see who did what. No password needed.';
+  }
 }).catch(() => {});
 f.addEventListener('submit', async (e) => {
   e.preventDefault(); err.textContent = '';

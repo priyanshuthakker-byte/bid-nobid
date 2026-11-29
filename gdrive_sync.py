@@ -158,7 +158,7 @@ def save_to_drive(local_path, filename="tenders_db.json", content_bytes=None):
             else:
                 from pathlib import Path as _P
                 content = _P(str(local_path)).read_bytes()
-            if len(content) < 10:
+            if len(content) < (10 if filename == "tenders_db.json" else 1):
                 _log(f"WARNING: Skipping Drive upload of {filename} - content too small ({len(content)} bytes)")
                 return False
             if filename == "tenders_db.json":
@@ -416,3 +416,25 @@ def load_from_drive_bytes(filename: str) -> bytes:
     except Exception as e:
         _log(f"ERROR: Drive byte load failed for {filename}: {e}")
         return b""
+
+
+# ── one Drive call at a time ─────────────────────────────────────────────────
+# The Google API client (httplib2) is not thread-safe; DB sync, backups and vault calls run in different
+# threads, so every public Drive call goes through one lock.
+import functools as _functools
+import threading as _threading
+
+_drive_lock = _threading.RLock()
+
+
+def _serialised(fn):
+    @_functools.wraps(fn)
+    def wrapper(*a, **kw):
+        with _drive_lock:
+            return fn(*a, **kw)
+    return wrapper
+
+
+for _name in ("save_to_drive", "load_from_drive", "load_from_drive_bytes",
+              "vault_upload", "vault_list", "vault_download", "vault_delete"):
+    globals()[_name] = _serialised(globals()[_name])

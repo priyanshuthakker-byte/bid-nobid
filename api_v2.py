@@ -180,7 +180,7 @@ def today():
 # ── Tenders list ─────────────────────────────────────────────────────────────
 @router.get("/tenders")
 def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0, gem: str = "",
-            sort: str = "deadline", page: int = 1, size: int = 50):
+            sort: str = "deadline", page: int = 1, size: int = 50, due: int = -1):
     size = max(5, min(size, 200))
     rows = [summary(k, t) for k, t in _all().items()]
     if not archived:
@@ -193,6 +193,8 @@ def tenders(q: str = "", verdict: str = "", status: str = "", archived: int = 0,
     if status:
         want = {s.strip() for s in status.split(",")}
         rows = [r for r in rows if r["status"] in want]
+    if due >= 0:
+        rows = [r for r in rows if r["days_left"] is not None and 0 <= r["days_left"] <= due]
     if gem in ("0", "1"):
         rows = [r for r in rows if r["gem"] == (gem == "1")]
     if q:
@@ -254,6 +256,9 @@ def update_tender(tid: str, body: dict = Body(...)):
             if body["status"] in ("Won", "Lost"):
                 t["outcome"] = body["status"]
                 t.setdefault("outcome_date", datetime.now().isoformat())
+            elif "outcome" not in body:
+                t["outcome"] = ""      # moved back to a non-final stage: the old Won/Lost no longer counts
+                t.pop("outcome_date", None)
         if "verdict" in body:
             t["verdict_manual"] = True
         t["updated_at"] = datetime.now().isoformat()
@@ -288,7 +293,8 @@ def tracker():
 # ── Results ──────────────────────────────────────────────────────────────────
 @router.get("/results")
 def results():
-    rows = [summary(k, t) for k, t in _all().items()]
+    db = _all()
+    rows = [summary(k, t) for k, t in db.items()]
     done = [r for r in rows if r["status"] in ("Submitted", "Under Evaluation", "Won", "Lost") or r["outcome"]]
     won = [r for r in done if (r["outcome"] or r["status"]) == "Won"]
     lost = [r for r in done if (r["outcome"] or r["status"]) == "Lost"]
@@ -298,7 +304,8 @@ def results():
         by_verdict[r["verdict"]] = by_verdict.get(r["verdict"], 0) + 1
     return {"submitted": len(done), "won": len(won), "lost": len(lost),
             "pending": len(done) - decided, "win_rate": round(100 * len(won) / decided) if decided else None,
-            "won_value_cr": round(sum(r["value_cr"] for r in won), 2), "by_verdict": by_verdict,
+            "won_value_cr": round(sum(_num(db[r["id"]].get("outcome_value")) or r["value_cr"] for r in won), 2),
+            "by_verdict": by_verdict,
             "items": sorted(done, key=lambda r: r["deadline"] or "", reverse=True)[:300]}
 
 
@@ -325,3 +332,75 @@ def settings_view(request: Request):
     return {"ai": {"keys": [{"preview": f"key {i + 1} · …{k[-4:]}", "cooling": bool(_is_key_cooling(k))}
                             for i, k in enumerate(keys)], "models": list(GEMINI_MODELS)},
             "drive": drive, "login": auth.enabled(), "user": auth.user_from_request(request) or "", "version": version}
+
+
+@router.post("/settings/keys")
+def settings_keys(body: dict = Body(...)):
+    """Save Gemini keys typed in Settings. Keys are written, never read back."""
+    from ai_analyzer import load_config, save_config
+    keys = [str(k).strip() for k in body.get("keys", []) if str(k).strip().startswith("AIza") and len(str(k).strip()) > 30]
+    if not keys:
+        raise HTTPException(400, "No valid Gemini key found (keys start with 'AIza')")
+    cfg = load_config()
+    cfg["gemini_api_keys"] = keys
+    cfg["gemini_api_key"] = keys[0]
+    save_config(cfg)
+    log_activity("", f"Gemini keys updated ({len(keys)})")
+    return {"status": "ok", "count": len(keys)}
+
+
+# ── Company profile editing (merge edits into nascent_profile.json, backed up to Drive) ──
+_REPLACE = {"turnover_by_year"}   # tables edited as a whole: removed rows must go away
+
+
+def _merge(dst: dict, src: dict):
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict) and k not in _REPLACE:
+            _merge(dst[k], v)
+        else:
+            dst[k] = v
+
+
+@router.post("/profile")
+def profile_save(body: dict = Body(...)):
+    import company
+    allowed = {"company", "finance", "certifications", "employees", "projects", "data_conflicts", "time_alerts"}
+    edits = {k: v for k, v in body.items() if k in allowed}
+    if not edits:
+        raise HTTPException(400, "Nothing to save")
+    prof = json.loads(company.PROFILE_PATH.read_text(encoding="utf-8"))
+    _merge(prof, edits)
+    fin = prof.get("finance", {}) or {}
+    tby = fin.get("turnover_by_year") or {}
+    if "finance" in edits and tby:
+        vals = [_num(v) for _, v in sorted(tby.items())]
+        for n in (2, 3, 5):
+            if len(vals) >= n:
+                fin[f"avg_turnover_last_{n}_fy"] = round(sum(vals[-n:]) / n, 2)
+    prof["_updated"] = datetime.now().strftime("%d-%b-%Y")
+    text = json.dumps(prof, indent=2, ensure_ascii=False)
+    company.PROFILE_PATH.write_text(text, encoding="utf-8")
+    try:   # older code paths keep a runtime copy; keep it identical
+        import os
+        rt = Path(os.environ.get("BIDNOBID_RUNTIME_DIR", "/tmp/bid-nobid")) / "nascent_profile.json"
+        if rt.exists():
+            rt.write_text(text, encoding="utf-8")
+    except Exception:
+        pass
+    drive = False
+    try:
+        import gdrive_sync
+        if gdrive_sync.is_available():
+            tmp = Path(__file__).resolve().parent / "data" / "nascent_profile.json"
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(text, encoding="utf-8")
+            drive = bool(gdrive_sync.save_to_drive(tmp, filename="nascent_profile.json"))
+    except Exception as e:
+        print(f"profile Drive backup failed: {e}")
+    try:
+        from excel_processor import invalidate_rules_cache
+        invalidate_rules_cache()
+    except Exception:
+        pass
+    log_activity("", "Company profile updated: " + ", ".join(sorted(edits)))
+    return {"status": "ok", "drive": drive}

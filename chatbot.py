@@ -37,17 +37,36 @@ def load_config():
     return cfg
 
 def load_db():
+    """Same tender database as the app (data/tenders_db.json, synced to Drive)."""
+    try:
+        import main
+        return main.load_db()
+    except Exception:
+        pass
     if DB_FILE.exists():
         try: return json.loads(DB_FILE.read_text(encoding="utf-8"))
         except: pass
     return {"tenders": {}}
 
 def save_db(db):
+    try:
+        import main
+        return main.save_db(db)
+    except Exception:
+        pass
     DB_FILE.parent.mkdir(exist_ok=True, parents=True)
     DB_FILE.write_text(json.dumps(db, indent=2, default=str), encoding="utf-8")
 
 def load_profile():
-    for path in [RUNTIME_DIR / "nascent_profile.json", PROFILE_PATH]:
+    """Same company profile the Company screen edits (nascent_profile.json)."""
+    try:
+        import company
+        prof = company.profile()
+        if prof:
+            return prof
+    except Exception:
+        pass
+    for path in [PROFILE_PATH, RUNTIME_DIR / "nascent_profile.json"]:
         try:
             if path.exists():
                 return json.loads(path.read_text(encoding="utf-8"))
