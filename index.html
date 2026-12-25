@@ -142,6 +142,9 @@ function cmd(q){const s=q.toLowerCase();const live=T.filter(t=>t.id!=='VAULT'&&t
  if(/tender|pipeline|list/.test(s)){go('tenders',navB('tenders'));return say(`${live.length} live tenders.`)}
  if(/home|summary|brief/.test(s)){go('home',navB('home'));return say(`${live.length} live tenders, ${I.length} in inbox.`)}
  say('Heard: "'+q+'". Try: what is due this week, open 754112, show conditional, import Excel.')}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
-load().then(()=>{if(location.search.includes('shared')){history.replaceState(null,'','./');go('inbox',navB('inbox'))}});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(e=>say('App setup problem: '+e.message));
+load().then(()=>{const p=new URLSearchParams(location.search);
+ if(p.has('shared')){history.replaceState(null,'','./');go('inbox',navB('inbox'));const n=+p.get('shared');say(n?`${n} file${n>1?'s':''} received. Tap it to file it.`:'Share arrived but no file came with it. Try sharing the file itself, not a link.')}
+ else if(p.has('shareerr')){history.replaceState(null,'','./');go('inbox',navB('inbox'));say('Share failed: '+p.get('shareerr')+'. Send this message to Claude.')}
+ if(!navigator.serviceWorker?.controller)setTimeout(()=>{if(!navigator.serviceWorker?.controller)say('First-time setup done. Close Bid Desk fully and open it again, then share.')},2500)});
 </script></body></html>
