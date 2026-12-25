@@ -108,3 +108,15 @@ const _set=V.settings;V.settings=()=>_set()+`<div class="hud col"><div class="lb
 /* home: needs-claude count */
 const _home=V.home;V.home=()=>{const h=_home();const n=S.tenders.filter(t=>!t.archived&&t.brain&&t.brain.need.length).length;if(!n)return h;const c=`<div class="hud card row" onclick="App.go('tenders')"><span style="font-size:22px">🧠</span><span style="flex:1"><b>${n} tender${n>1?'s':''} need Claude</b><div class="mu">The offline brain marked points it could not decide safely</div></span></div>`;const i=h.indexOf('<div class="qa">');return i>0?h.slice(0,i)+c+h.slice(i):c+h};
 })();
+/* v10.1 — easier loading: any shared file can be loaded as a Bid Desk file, direct file picker, one-tap flow */
+(function(){
+const pick=`<label class="btn" style="text-align:center">📂 CHOOSE FILE FROM PHONE<input type="file" class="hide" onchange="Imp.seed(true,this.files[0]).then(()=>App.refresh())"></label>`;
+window.loadAny=async k=>{const x=S.inbox.find(i=>i._k===k);if(!x)return;try{const d=JSON.parse(await x.blob.text());if(!d||typeof d!=='object')throw 0}catch(e){return toast('This file is not a Bid Desk file (brain / settings / data).')}closeSheet();await Imp.seed(true,x.blob);await DB.del('inbox',k);await loadInbox();App.refresh()};
+/* Inbox: add a load button on every non-document file */
+const _inb=V.inbox;V.inbox=()=>{const h=_inb();const L=(S.inbox||[]).filter(x=>!/\.(pdf|docx?|xlsx?|csv|zip|rar|7z|jpe?g|png)$/i.test(x.name||''));return (L.length?`<div class="hud col" style="border-color:#FF8A3D"><div class="lbl">BID DESK FILES FROM CLAUDE</div>${L.map(x=>`<div class="row"><span style="flex:1;min-width:0">${esc(x.name||'file')}</span><button class="btn" style="width:auto;padding:8px 14px" onclick="loadAny(${x._k})">LOAD</button></div>`).join('')}</div>`:'')+h};
+/* Settings + Home: direct picker */
+const _set=V.settings;V.settings=()=>`<div class="hud col" style="border-color:#FF8A3D"><div class="lbl">LOAD A FILE FROM CLAUDE</div><span class="mu">Brain, mail settings, Nascent data or past work: tap, then pick the file from Downloads.</span>${pick}</div>`+_set();
+const _home=V.home;V.home=()=>{const h=_home();if(window.Brain&&Brain.get())return h;const c=`<div class="hud col" style="border-color:#FF8A3D"><b>🧠 Load the brain to make BNB + pre-bid on this phone</b><span class="mu">Download BidDesk_Brain.json from the Claude chat, then tap below and pick it from Downloads.</span>${pick}</div>`;const i=h.indexOf('<div class="qa">');return i>0?h.slice(0,i)+c+h.slice(i):c+h};
+/* after Smart read is saved: offer BNB right away */
+if(window.Smart&&Smart.save){const _sv=Smart.save.bind(Smart);Smart.save=async function(...a){const r=await _sv(...a);const id=App.param;setTimeout(()=>{if(Brain.get()&&T(id)?.rfpText)sheet(`<b style="font-size:16px">RFP read ✓</b><div class="mu">Make the Bid/No-Bid form and pre-bid letter now?</div><button class="btn" onclick="closeSheet();BrainMake('${esc(id)}','all')">🧠 MAKE BNB + PRE-BID</button><button class="btn btn2" onclick="closeSheet()">LATER</button>`)},600);return r}}
+})();
