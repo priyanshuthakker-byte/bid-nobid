@@ -1,0 +1,51 @@
+/* Bid Desk v11 — reads ZIPs (also zips inside zips) and many files together as ONE tender, keeps lines and pages,
+   overwrites old reading when you load again, and warns when a file belongs to a DIFFERENT tender */
+(function(){
+const loadJS=src=>new Promise((r,j)=>{const s=document.createElement('script');s.src=src;s.onload=r;s.onerror=j;document.head.appendChild(s)});
+const zipLib=async()=>{if(window.JSZip)return JSZip;try{await loadJS('jszip.min.js')}catch(e){await loadJS('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js')}return JSZip};
+const kind=async(blob,name)=>{const h=new Uint8Array(await blob.slice(0,4).arrayBuffer());const n=(name||'').toLowerCase();
+ if(h[0]===0x25&&h[1]===0x50&&h[2]===0x44&&h[3]===0x46)return'pdf';
+ if(h[0]===0x50&&h[1]===0x4B){if(/\.docx$/.test(n))return'docx';if(/\.xlsx$/.test(n))return'xlsx';const z=await (await zipLib()).loadAsync(blob);if(z.file('word/document.xml'))return'docx';if(z.file('xl/workbook.xml'))return'xlsx';return'zip'}
+ if(/\.(txt|csv|html?)$/.test(n))return'text';if(/\.(rar|7z)$/.test(n))return'rar';return/\.pdf$/.test(n)?'pdf':/\.docx$/.test(n)?'docx':'other'};
+const ORDER=f=>/(^|[^a-z])(rfp|nit|tender[_ -]?doc|bid[_ -]?doc|notice|eoi|rfq)/i.test(f)?0:/corri|addend|amend|pre[-_ ]?bid|clarif|minutes/i.test(f)?1:/annex|format|appendix|boq|form/i.test(f)?3:2;
+/* PDF text with real line breaks (needed for scope / PQ word-to-word) */
+Smart.pdfText=async function(buf,maxPages=300){const lib=await this.pdfjs();const doc=await lib.getDocument({data:buf}).promise;let out='';
+ for(let p=1;p<=Math.min(doc.numPages,maxPages);p++){const pg=await doc.getPage(p);const c=await pg.getTextContent();let line='',lastY=null,s='';
+  for(const it of c.items){const y=it.transform?Math.round(it.transform[5]):null;if(lastY!==null&&y!==null&&Math.abs(y-lastY)>3){s+=line.trim()+'\n';line=''}line+=(line&&!/\s$/.test(line)?' ':'')+it.str;if(it.hasEOL){s+=line.trim()+'\n';line='';lastY=null}else lastY=y}
+  s+=line.trim();out+=`\n[p.${p}] `+s.replace(/\n{3,}/g,'\n\n')}
+ return out};
+/* read anything: pdf, docx, zip (nested), many files */
+Smart.read=async function(blob,name,onp){const list=[];const files=[];let skipped=[];
+ async function walk(b,n,depth){const k=await kind(b,n);if(k==='zip'&&depth<4){const z=await (await zipLib()).loadAsync(b);const E=[];z.forEach((p,f)=>{if(!f.dir&&!/__MACOSX|\/\.|^\./.test(p))E.push(f)});for(const f of E){const nb=await f.async('blob');await walk(nb,f.name.split('/').pop(),depth+1)}}
+  else if(k==='pdf'||k==='docx'||k==='text')list.push({b,n,k});else{files.push(n);if(k==='rar')skipped.push(n+' (RAR: unzip it first)')}}
+ if(Array.isArray(blob)){for(const x of blob)await walk(x.blob,x.name,0)}else await walk(blob,name,0);
+ list.sort((a,b)=>ORDER(a.n)-ORDER(b.n));const per=[];let txt='';
+ for(let i=0;i<list.length&&i<40;i++){const{b,n,k}=list[i];onp?.(i/list.length,n);let t='';try{t=k==='pdf'?await this.pdfText(await b.arrayBuffer()):k==='docx'?await this.docxText(await b.arrayBuffer()):await b.text()}catch(e){skipped.push(n+' (could not open)')}
+  files.push(n);if(t.replace(/\s/g,'').length<150&&k==='pdf')skipped.push(n+' (scanned, no text)');per.push({n,ids:ids(t),name:(t.match(/(?:name of (?:the )?(?:work|project|assignment)|title of (?:the )?(?:work|project|tender))\s*[:\-]?\s*(.{15,160}?)(?:\.|\n)/i)||[])[1]||''});txt+=`\n\n=== ${n} ===\n`+t}
+ this._per=per;this._skipped=skipped;return{txt,files}};
+/* tender identity of a document */
+function ids(t){const s=new Set();(t.match(/\b20\d{2}_[A-Z][A-Z0-9]{1,12}_\d{3,8}_\d{1,2}\b/g)||[]).forEach(x=>s.add(x));(t.match(/GEM\/20\d{2}\/[BR]\/\d{5,9}/gi)||[]).forEach(x=>s.add(x.toUpperCase()));return[...s]}
+function mismatch(existing){const per=(Smart._per||[]).filter(p=>p.ids.length);if(!per.length&&!existing)return null;const count={};per.forEach(p=>p.ids.forEach(i=>count[i]=(count[i]||0)+1));
+ const main=existing&&(existing.id.match(/20\d{2}_|GEM\//i)?existing.id.toUpperCase():null)||Object.entries(count).sort((a,b)=>b[1]-a[1])[0]?.[0];if(!main)return null;
+ const bad=per.filter(p=>!p.ids.map(x=>x.toUpperCase()).includes(main.toUpperCase()));return bad.length?{main,bad}:null}
+/* review screen: add file list + warnings */
+const _run=Smart.run.bind(Smart);Smart.run=async function(blob,name,existingId){const r=await _run(blob,name,existingId);const sb=document.getElementById('sbody');if(!sb||!this._x)return r;
+ const ex=existingId?T(existingId):null;const mm=mismatch(ex);const sk=this._skipped||[];const per=this._per||[];
+ const box=document.createElement('div');box.innerHTML=`${mm?`<div class="hud col" style="border-color:#FF6B6B;background:rgba(255,107,107,.08)"><b style="color:#FF6B6B">⚠ MISMATCH — ${mm.bad.length} file${mm.bad.length>1?'s look':' looks'} like a different tender</b><div class="mu">This tender: <b>${esc(mm.main)}</b></div>${mm.bad.map(b=>`<div class="mu">✗ ${esc(b.n)} → ${esc(b.ids.join(', '))}</div>`).join('')}<div class="mu">If you loaded a wrong file by mistake, tap CANCEL and share the right files. If they are related documents, you can save anyway.</div><button class="btn btn2" onclick="closeSheet()">CANCEL</button></div>`:''}
+ ${ex&&ex.rfpText?`<div class="hud col" style="border-color:#FF8A3D"><b>♻ This tender was read before</b><div class="mu">Saving will REPLACE the old reading and remove the old BNB / pre-bid files made from it, so everything is made fresh from these documents.</div></div>`:''}
+ <details class="hud"><summary class="mu">📁 ${per.length} document${per.length!==1?'s':''} read${sk.length?' · '+sk.length+' skipped':''} (tap to see)</summary>${per.map(p=>`<div class="mu">✓ ${esc(p.n)}${p.ids.length?' · '+esc(p.ids.join(', ')):''}</div>`).join('')}${sk.map(s=>`<div class="mu" style="color:#FFB08F">✗ ${esc(s)}</div>`).join('')}</details>`;
+ sb.insertBefore(box,sb.children[2]||null);return r};
+/* save: overwrite old reading + old outputs */
+const _save=Smart.save.bind(Smart);Smart.save=async function(eid){const id=(document.getElementById('x_id')?.value||eid||'').trim();const old=T(eid||id);
+ if(old&&old.rfpText){const rm=(old.files||[]).filter(f=>/^(BNB|PBQ)_/.test(f.name)||f.name===this._name);for(const f of rm)try{await DB.del('files',f.fid)}catch(e){}old.files=(old.files||[]).filter(f=>!rm.includes(f));delete old.brain;old.pq=[];old.queries=(old.queries||[]).filter(q=>q.sent);touch(old,'Re-read: old reading and old BNB / pre-bid files replaced')}
+ const r=await _save(eid);const t=T(id)||T(eid);if(t&&this._per){t.docs=this._per.map(p=>({n:p.n,ids:p.ids}));await saveT(t)}return r};
+/* many files at once */
+Smart.runMany=async function(items,existingId){this._many=items;const Z=await zipLib();const z=new Z();items.forEach(i=>z.file(i.name,i.blob));const blob=await z.generateAsync({type:'blob'});return this.run(blob,`Tender documents (${items.length} files).zip`,existingId)};
+window.readInboxAll=async()=>{const L=(S.inbox||[]).filter(x=>/\.(pdf|docx?|zip)$/i.test(x.name||'')||/pdf|zip|word/.test(x.type||''));if(!L.length)return toast('No tender documents in Inbox');await Smart.runMany(L.map(x=>({name:x.name,blob:x.blob})));window._fromInbox=L.map(x=>x._k)};
+/* clear the used files from Inbox after saving */
+const _s2=Smart.save.bind(Smart);Smart.save=async function(eid){const r=await _s2(eid);if(window._fromInbox){for(const k of _fromInbox)try{await DB.del('inbox',k)}catch(e){}window._fromInbox=null;try{await loadInbox()}catch(e){}}return r};
+/* tender page: re-read all files of this tender */
+window.rereadTender=async id=>{const t=T(id);const items=[];for(const f of(t.files||[]).filter(f=>!/^(BNB|PBQ)_/.test(f.name))){const b=await DB.get('files',f.fid);if(b)items.push({name:f.name,blob:b})}if(!items.length)return toast('No tender documents on this tender yet');await Smart.runMany(items,id)};
+const _inb=V.inbox;V.inbox=()=>{const n=(S.inbox||[]).filter(x=>/\.(pdf|docx?|zip)$/i.test(x.name||'')||/pdf|zip|word/.test(x.type||'')).length;return (n>=1?`<button class="btn" style="margin-bottom:8px" onclick="readInboxAll()">⚡ SMART READ ${n>1?'ALL '+n+' FILES AS ONE TENDER':'THIS FILE'} (zip OK)</button>`:'')+_inb()};
+const _ten=V.tender;V.tender=id=>{const h=_ten(id);const t=T(id);if(!t)return h;const docs=t.docs||[];const b=`<div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-start;margin:6px 0"><button class="chip" onclick="rereadTender('${esc(id)}')">♻ Re-read all files (replace old)</button><label class="chip">➕ Add files<input type="file" multiple class="hide" onchange="App.addFiles('${esc(id)}',[...this.files]).then(()=>rereadTender('${esc(id)}'))"></label>${docs.length?`<span class="mu">${docs.length} document(s) read</span>`:''}</div>`;const i=h.indexOf('<div class="hud col" style="border-color:rgba(255,138,61,.5)">');return i>0?h.slice(0,i)+b+h.slice(i):h+b};
+})();
