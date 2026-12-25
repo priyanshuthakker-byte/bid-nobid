@@ -153,7 +153,7 @@ V.settings=(old=>function(){return old()+`<div class="hud col"><div class="lbl">
 /* ---------- Back navigation: header back button + Android back gesture ---------- */
 (function(){const ROOT=['home','pipeline','inbox','modules'];const stack=[];let popping=false;
  const hdr=$('top');const bb=document.createElement('button');bb.className='ib';bb.id='backBtn';bb.setAttribute('aria-label','Back');bb.textContent='‹';bb.style.cssText='font-size:26px;margin-right:8px;flex:none';bb.onclick=()=>history.back();hdr.insertBefore(bb,hdr.firstChild);hdr.firstChild.nextSibling.style.flex='1';
- const show=()=>bb.classList.toggle('hide',ROOT.includes(App.cur)&&!stack.length);
+ const show=()=>bb.classList.toggle('hide',App.cur==='home'||(ROOT.includes(App.cur)&&!stack.length));
  const _go=App.go.bind(App);
  App.go=function(v,p){const same=App.cur===v&&App.param===p;if(!popping&&!same){stack.push([App.cur,App.param]);history.pushState({bd:stack.length},'')}_go(v,p);if(ROOT.includes(v)&&!popping&&['home','pipeline','inbox','modules'].includes(v)&&stack.length>20)stack.splice(0,stack.length-20);show()};
  window.addEventListener('popstate',()=>{if($('sheet').classList.contains('open')){closeSheet();history.pushState({bd:stack.length},'');return}
