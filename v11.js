@@ -81,3 +81,13 @@ Smart.extract=function(txt){const x=_ex(txt);
  return x};
 /* GeM turnover check uses Nascent data like other PQ items */
 })();
+/* v11.2 — clear Download buttons for BNB / pre-bid files (and a Share fallback for the installed app) */
+(function(){
+window.dlFile=async(id,fid,name)=>{const b=await DB.get('files',fid);if(!b)return toast('File not on this phone');const f=new File([b],name,{type:b.type||'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+ try{const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000);toast('⬇ Downloading '+name+' to Downloads. If nothing comes, tap "Save / Share".',6000)}catch(e){shareFile(id,fid,name)}};
+window.shareFile=async(id,fid,name)=>{const b=await DB.get('files',fid);const f=new File([b],name,{type:b.type||'application/octet-stream'});if(navigator.canShare?.({files:[f]}))navigator.share({files:[f],title:name}).catch(()=>{});else toast('Sharing is not supported here')};
+const row=(id,f)=>`<div class="row" style="gap:6px;align-items:center"><span style="flex:1;min-width:0;font-size:13px;word-break:break-all">📄 ${esc(f.name)}</span><button class="chip" onclick="dlFile('${esc(id)}',${f.fid},'${esc(f.name)}')">⬇ Download</button><button class="chip" onclick="shareFile('${esc(id)}',${f.fid},'${esc(f.name)}')">↗ Save / Share</button></div>`;
+const _ten=V.tender;V.tender=id=>{const h=_ten(id);const t=T(id);if(!t)return h;const L=(t.files||[]).filter(f=>/^(BNB|PBQ)_/.test(f.name)&&f.fid!=null);if(!L.length)return h;
+ const b=`<div class="hud col" style="border-color:rgba(74,222,128,.55)"><div class="lbl" style="color:#4ADE80">⬇ YOUR BNB / PRE-BID FILES (WORD)</div>${L.map(f=>row(id,f)).join('')}<span class="mu">PDF: open the Word file → ⋮ → Save as / Export → PDF.</span></div>`;
+ const i=h.indexOf('<div class="hud col" style="border-color:rgba(255,138,61,.5)">');return i>0?h.slice(0,i)+b+h.slice(i):b+h};
+})();
