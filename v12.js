@@ -47,4 +47,4 @@ window.findTables=findTables;window._bt=buildTable;window._ro=rowsOf;
 const _sv=Smart.save.bind(Smart);Smart.save=async function(eid){const id=(document.getElementById('x_id')?.value||eid||'').trim();const tb=this._geo&&this._geo.length?findTables(this._geo):null;const r=await _sv(eid);const t=T(id)||T(eid);if(t&&tb){t.tables=tb;await saveT(t)}return r};
 window.retable=async id=>{/* for tenders read earlier: re-read to get tables */await rereadTender(id)};
 })();
-window.BD_VER='2026.12.25 · v29';(function(){const _set=V.settings;V.settings=()=>_set()+`<div class="mu" style="text-align:center;margin:10px 0">Bid Desk version ${BD_VER}</div>`;const _su=V.setup;if(_su)V.setup=()=>`<div class="mu" style="text-align:center">App version <b>${BD_VER}</b></div>`+_su()})();
+window.BD_VER='2026.12.25 · v30';(function(){const _set=V.settings;V.settings=()=>_set()+`<div class="mu" style="text-align:center;margin:10px 0">Bid Desk version ${BD_VER}</div>`;const _su=V.setup;if(_su)V.setup=()=>`<div class="mu" style="text-align:center">App version <b>${BD_VER}</b></div>`+_su()})();
