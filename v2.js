@@ -137,3 +137,16 @@ const _file=Imp.file.bind(Imp);Imp.file=async function(k){await _file(k);const x
 /* share arrival: jump straight into smart read when a single RFP/zip arrives */
 (async()=>{const p=new URLSearchParams(location.search);await new Promise(r=>setTimeout(r,900));if(location.hash.startsWith('#inbox')&&S.inbox.length){const x=S.inbox[0];if(Date.now()-x.at<60000&&/\.(zip|pdf|docx)$/i.test(x.name||''))Imp.file(x._k)}})();
 App.refresh();
+/* ---------- Nascent data pack + turnover check ---------- */
+const _seed=Imp.seed.bind(Imp);
+Imp.seed=async function(force,file){if(!file)return;let d;try{d=JSON.parse(await file.text())}catch(e){return toast('Could not read the file')}
+ if(d.kind==='nascent-pack'){let n=0;for(const c of['vault','projects','team','partners']){(d[c]||[]).forEach(x=>{if(!S[c].some(y=>(y.name||'').toLowerCase()===(x.name||'').toLowerCase())){S[c].push(x);n++}});await save(c)}
+  S.settings.company=d.company;S.settings.nascentLoaded=true;await save('settings');Imp.rescreen();toast(`Nascent data loaded: ${S.vault.length} vault documents, ${S.projects.length} projects, ${S.team.length} staff, ${S.partners.length} partner. Fit scores updated.`,8000);App.go('modules');return}
+ return _seed(force,{text:async()=>JSON.stringify(d)})};
+const _extract=Smart.extract.bind(Smart);
+Smart.extract=function(txt){const x=_extract(txt);const co=S.settings.company||{};
+ x.pq.forEach(p=>{if(p.c==='Turnover'&&co.avgTurnover3){const need=Smart.money(p.req)/1e7;if(need){p.our=`Nascent avg (last 3 FY): ₹ ${co.avgTurnover3} Cr`;p.st=co.avgTurnover3>=need?'Met':'Fix by query'}}
+  if(p.c==='Manpower'&&co.staff){const m=p.req.match(/(\d{2,4})\s*(?:employees|staff|persons|professionals)/i);if(m){p.our=`Nascent staff: ${co.staff}`;p.st=co.staff>=+m[1]?'Met':'Fix by query'}}
+  if(p.c==='Certification'){const have=S.vault.filter(v=>/iso|cmmi/i.test(v.name)).map(v=>v.name.toLowerCase());const need=(p.req.match(/ISO\s*\d{4,5}|CMMI(?:\s*(?:Level|ML|L)\s*\d)?/gi)||[]);if(need.length){const miss=need.filter(n=>!have.some(h=>h.includes(n.toLowerCase().replace(/\s/g,' ').split(':')[0].slice(0,8))));p.our=miss.length?'Missing: '+miss.join(', '):'All in vault';p.st=miss.length?'Fix by query':'Met'}}});
+ return x};
+V.settings=(old=>function(){return old()+`<div class="hud col"><div class="lbl">NASCENT DATA</div><span class="mu">${S.settings.nascentLoaded?`Loaded: ${S.vault.length} vault documents, ${S.projects.length} projects, ${S.team.length} staff. Avg turnover (3 FY): ₹ ${S.settings.company?.avgTurnover3} Cr.`:'Not loaded. Pick BidDesk_Nascent_Data.json, which Claude sent you. It stays only on this phone.'}</span><label class="btn btn2" style="text-align:center">LOAD NASCENT DATA FILE<input type="file" accept=".json" class="hide" onchange="Imp.seed(true,this.files[0])"></label></div>`})(V.settings);
