@@ -1,4 +1,4 @@
-const C='bd-v25',A=['./','index.html','app.js','v2.js','v3.js','v4.js','v5.js','v6.js','v7.js','v8.js','v9.js','v10.js','v11.js','v12.js','docx.iife.js','jszip.min.js','app.css','manifest.json','icon.svg'];
+const C='bd-v27',A=['./','index.html','app.js','v2.js','v3.js','v4.js','v5.js','v6.js','v7.js','v8.js','v9.js','v10.js','v11.js','v12.js','v13.js','docx.iife.js','jszip.min.js','app.css','manifest.json','icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(A)).catch(()=>{}));self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 function db(){return new Promise((r,j)=>{const o=indexedDB.open('bd',2);o.onupgradeneeded=()=>{const d=o.result;for(const s of['inbox','files','tenders'])if(!d.objectStoreNames.contains(s))d.createObjectStore(s,s==='tenders'?{keyPath:'id'}:{autoIncrement:true});if(!d.objectStoreNames.contains('kv'))d.createObjectStore('kv')};o.onsuccess=()=>r(o.result);o.onerror=()=>j(o.error)})}
