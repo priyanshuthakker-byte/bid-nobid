@@ -11,16 +11,16 @@ const ORDER=f=>/(^|[^a-z])(rfp|nit|tender[_ -]?doc|bid[_ -]?doc|notice|eoi|rfq)/
 /* PDF text with real line breaks (needed for scope / PQ word-to-word) */
 Smart.pdfText=async function(buf,maxPages=300){const lib=await this.pdfjs();const doc=await lib.getDocument({data:buf}).promise;let out='';
  for(let p=1;p<=Math.min(doc.numPages,maxPages);p++){const pg=await doc.getPage(p);const c=await pg.getTextContent();let line='',lastY=null,s='';
-  for(const it of c.items){const y=it.transform?Math.round(it.transform[5]):null;if(lastY!==null&&y!==null&&Math.abs(y-lastY)>3){s+=line.trim()+'\n';line=''}line+=(line&&!/\s$/.test(line)?' ':'')+it.str;if(it.hasEOL){s+=line.trim()+'\n';line='';lastY=null}else lastY=y}
+  const G=[];(this._geo=this._geo||[]).push({file:this._curFile||'',page:p,items:G});for(const it of c.items){if(it.str&&it.str.trim()&&it.transform)G.push({x:Math.round(it.transform[4]),y:Math.round(it.transform[5]),w:Math.round(it.width||0),s:it.str.replace(/[\u0000-\u001F\uF000-\uF8FF]/g,'')});const y=it.transform?Math.round(it.transform[5]):null;if(lastY!==null&&y!==null&&Math.abs(y-lastY)>3){s+=line.trim()+'\n';line=''}line+=(line&&!/\s$/.test(line)?' ':'')+it.str;if(it.hasEOL){s+=line.trim()+'\n';line='';lastY=null}else lastY=y}
   s+=line.trim();out+=`\n[p.${p}] `+s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/\n{3,}/g,'\n\n')}
  return out};
 /* read anything: pdf, docx, zip (nested), many files */
-Smart.read=async function(blob,name,onp){this._sigs=new Set();const list=[];const files=[];let skipped=[];
+Smart.read=async function(blob,name,onp){this._sigs=new Set();this._geo=[];const list=[];const files=[];let skipped=[];
  async function walk(b,n,depth){const k=await kind(b,n);if(k==='zip'&&depth<4){const z=await (await zipLib()).loadAsync(b);const E=[];z.forEach((p,f)=>{if(!f.dir&&!/__MACOSX|\/\.|^\./.test(p))E.push(f)});for(const f of E){const nb=await f.async('blob');await walk(nb,f.name.split('/').pop(),depth+1)}}
   else if(k==='pdf'||k==='docx'||k==='text')list.push({b,n,k});else{files.push(n);if(k==='rar')skipped.push(n+' (RAR: unzip it first)')}}
  if(Array.isArray(blob)){for(const x of blob)await walk(x.blob,x.name,0)}else await walk(blob,name,0);
  list.sort((a,b)=>ORDER(a.n)-ORDER(b.n));const per=[];let txt='';
- for(let i=0;i<list.length&&i<40;i++){const{b,n,k}=list[i];onp?.(i/list.length,n);let t='';try{t=k==='pdf'?await this.pdfText(await b.arrayBuffer()):k==='docx'?await this.docxText(await b.arrayBuffer()):(await b.text()).replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<\/(tr|p|div|h\d|li)>/gi,'\n').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&');const sig=t.replace(/\s+/g,'').slice(0,3000);if(sig.length>200&&(this._sigs=this._sigs||new Set()).has(sig)){skipped.push(n+' (same as another file)');continue}if(sig.length>200)this._sigs.add(sig)}catch(e){skipped.push(n+' (could not open)')}
+ for(let i=0;i<list.length&&i<40;i++){const{b,n,k}=list[i];onp?.(i/list.length,n);this._curFile=n;let t='';try{t=k==='pdf'?await this.pdfText(await b.arrayBuffer()):k==='docx'?await this.docxText(await b.arrayBuffer()):(await b.text()).replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<\/(tr|p|div|h\d|li)>/gi,'\n').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&');const sig=t.replace(/\s+/g,'').slice(0,3000);if(sig.length>200&&(this._sigs=this._sigs||new Set()).has(sig)){skipped.push(n+' (same as another file)');continue}if(sig.length>200)this._sigs.add(sig)}catch(e){skipped.push(n+' (could not open)')}
   files.push(n);if(t.replace(/\s/g,'').length<150&&k==='pdf')skipped.push(n+' (scanned, no text)');per.push({n,ids:ids(t),name:(t.match(/(?:name of (?:the )?(?:work|project|assignment)|title of (?:the )?(?:work|project|tender))\s*[:\-]?\s*(.{15,160}?)(?:\.|\n)/i)||[])[1]||''});txt+=`\n\n=== ${n} ===\n`+t}
  this._per=per;this._skipped=skipped;return{txt,files}};
 /* tender identity of a document */
