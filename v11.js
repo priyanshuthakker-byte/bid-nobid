@@ -12,7 +12,7 @@ const ORDER=f=>/(^|[^a-z])(rfp|nit|tender[_ -]?doc|bid[_ -]?doc|notice|eoi|rfq)/
 Smart.pdfText=async function(buf,maxPages=300){const lib=await this.pdfjs();const doc=await lib.getDocument({data:buf}).promise;let out='';
  for(let p=1;p<=Math.min(doc.numPages,maxPages);p++){const pg=await doc.getPage(p);const c=await pg.getTextContent();let line='',lastY=null,s='';
   for(const it of c.items){const y=it.transform?Math.round(it.transform[5]):null;if(lastY!==null&&y!==null&&Math.abs(y-lastY)>3){s+=line.trim()+'\n';line=''}line+=(line&&!/\s$/.test(line)?' ':'')+it.str;if(it.hasEOL){s+=line.trim()+'\n';line='';lastY=null}else lastY=y}
-  s+=line.trim();out+=`\n[p.${p}] `+s.replace(/\n{3,}/g,'\n\n')}
+  s+=line.trim();out+=`\n[p.${p}] `+s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/\n{3,}/g,'\n\n')}
  return out};
 /* read anything: pdf, docx, zip (nested), many files */
 Smart.read=async function(blob,name,onp){this._sigs=new Set();const list=[];const files=[];let skipped=[];

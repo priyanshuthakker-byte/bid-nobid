@@ -9,7 +9,8 @@ const _sd=Imp.seed.bind(Imp);Imp.seed=async function(force,file){try{const d=JSO
 /* ---------- run Claude's own build scripts inside the phone ---------- */
 let docxP=null;const loadDocx=()=>docxP||(docxP=new Promise((r,j)=>{if(window.docx)return r(window.docx);const s=document.createElement('script');s.src='docx.iife.js';s.onload=()=>r(window.docx);s.onerror=j;document.head.appendChild(s)}));
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function runScript(name,D,argv){const dx=await loadDocx();if(!BR||!BR.scripts||!BR.scripts[name])throw new Error('Brain file not loaded');
+const deep=v=>typeof v==='string'?v.replace(/^[\s\uF000-\uF8FF\u25A1\u25AA\u25CF\u2022\u27A2\u00A7\u00D8]+(?=\S)/,'').replace(/[\uF000-\uF8FF]/g,'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,''):Array.isArray(v)?v.map(deep):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,deep(x)])):v;
+async function runScript(name,D,argv){D=deep(D);const dx=await loadDocx();if(!BR||!BR.scripts||!BR.scripts[name])throw new Error('Brain file not loaded');
  const out={};let last=0;const files={...(BR.files||{}),'/in/data.json':JSON.stringify(D)};
  const get=p=>{const k=Object.keys(files).find(f=>p.endsWith(f.replace(/^\//,'')));return k?files[k]:null};
  const fs={readFileSync:(p,enc)=>{const v=get(String(p));if(v==null)throw new Error('no file '+p);if(typeof v==='string'&&v.startsWith('b64:'))return b64(v.slice(4));return v},existsSync:p=>get(String(p))!=null,writeFileSync:(p,b)=>{out[String(p).split('/').pop()]=b;last=Date.now()},mkdirSync:()=>{}};
@@ -31,8 +32,9 @@ const inr=n=>{n=+n;if(!n)return'Not Specified';const s=Math.round(n).toString();
 const safe=s=>String(s||'').replace(/[^\w\- ]+/g,'_').replace(/\s+/g,'_').replace(/_+/g,'_').slice(0,60);
 const fname=(kind,t)=>`${kind}_${safe(t.id)}${t.t247?'_T247-'+safe(t.t247):''}_${safe((t.short||t.name||'').split(/\s+/).slice(0,5).join(' '))}.docx`;
 /* scope: copy the RFP's own scope section, word for word (detailed, not a summary) */
-const NOISE=s=>/^\s*(\d+\s*\/\s*\d+|page \d+( of \d+)?|\d+|view file|[-–_=]+)\s*$/i.test(s)||/^(view file|download|click here)/i.test(s);
-const clean=s=>s.replace(/\[p\.\d+\]\s*/g,'').replace(/\s{2,}/g,' ').trim();
+const NOISE=s=>hindiHeavy(s)||/^\s*(\d+\s*\/\s*\d+|page \d+( of \d+)?|\d+|view file|[-–_=]+)\s*$/i.test(s)||/^(view file|download|click here)/i.test(s);
+const BADC=/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF\uD800-\uDFFF]/g;const hindiHeavy=s=>{const d=(s.match(/[\u0900-\u097F]/g)||[]).length;return d>0&&d/s.replace(/\s/g,'').length>0.3};
+const clean=s=>s.replace(BADC,'').replace(/\[p\.\d+\]\s*/g,'').replace(/\s{2,}/g,' ').trim();
 function sections(txt,startRe,stopRe){const L=txt.split(/\n+/);const cands=[];for(let i=0;i<L.length;i++){const s=clean(L[i]);if(s.length<120&&startRe.test(s)){const top=(s.match(/^(\d+)[.\s]/)||[])[1];let j=i+1,n=0;const out=[];for(;j<L.length&&n<1200;j++){const t=clean(L[j]);if(!t||NOISE(t))continue;if(/^=== /.test(L[j]))break;if(out.length>=3&&t.length<120&&stopRe.test(t))break;const tn=t.length<120&&(t.match(/^(\d+)(?:\.\d+)*\.?\s+[A-Z]/)||[])[1];if(top&&tn&&tn!==top&&out.length>=2)break;out.push({t,pg:(L[j].match(/\[p\.(\d+)\]/)||[])[1]});n++}cands.push({i,head:s,out})}}return cands}
 function scopeFrom(txt){if(!txt)return null;const C=sections(txt,/^(?:[\d.]+\s*|section\s+[ivx\d]+\s*[:.\-–]?\s*|chapter\s+\d+\s*[:.\-–]?\s*)?(scope of (the )?(work|services|assignment|project)|terms of reference|project scope|detailed scope)\b/i,/^(?:[\d.]+\s*|section\s+[ivx\d]+\s*[:.\-–]?\s*)?(eligibility|pre-?qualification|qualification criteria|evaluation|payment (terms|schedule)|instructions to bidders|general conditions|special conditions|bid data sheet|penalty|service level|annexure|appendix)\b/i);
  if(!C.length)return null;const seen=new Set();const sc=c=>c.out.length+(/^\d+\.?\s*(scope of (the )?work|terms of reference)\s*:?$/i.test(c.head)?5000:0)+(/^[A-Z0-9.\s]+$/.test(c.head)?500:0);const best=C.filter(c=>{const k=c.out.slice(0,5).map(o=>o.t).join('|');if(seen.has(k))return false;seen.add(k);return true}).sort((a,b)=>sc(b)-sc(a))[0];if(!best||best.out.length<4)return null;
