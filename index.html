@@ -4,147 +4,21 @@
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<style>
-:root{--cy:#3FE0FF;--or:#FF8A3D;--bg:#040A17;--tx:#DDF6FF;--mu:#8FB3C9;--ok:#6CFFB0;--am:#FFD166}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font-family:'Space Grotesk',system-ui,sans-serif;
-background-image:linear-gradient(rgba(63,224,255,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(63,224,255,.06) 1px,transparent 1px);background-size:26px 26px;min-height:100vh;padding-bottom:96px}
-.lbl{font-family:Orbitron,sans-serif;font-size:10px;letter-spacing:.14em;color:var(--cy)}h1{margin:2px 0;font-size:22px}
-.hud{background:rgba(10,30,52,.72);border:1px solid rgba(63,224,255,.35);border-radius:14px;padding:12px 14px;box-shadow:inset 0 0 24px rgba(63,224,255,.08)}
-.wrap{padding:16px;display:flex;flex-direction:column;gap:12px;max-width:720px;margin:0 auto}
-.orb{position:relative;width:170px;height:170px;margin:4px auto;display:grid;place-items:center}.orb i{position:absolute;inset:0;border-radius:50%}
-.r1{border:2px dashed rgba(63,224,255,.45);animation:sp 14s linear infinite}.r2{inset:18px!important;border:3px solid transparent;border-top-color:var(--cy);border-bottom-color:var(--or);animation:sp 9s linear infinite reverse}
-.core{width:70px;height:70px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#E9FDFF,var(--cy) 32%,#0B5E86 70%,#05213A);animation:pu 3s ease-in-out infinite}
-@keyframes sp{to{transform:rotate(360deg)}}@keyframes pu{50%{box-shadow:0 0 50px 14px rgba(63,224,255,.7)}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.num{font-family:Orbitron;font-size:22px;font-weight:800}
-.chips{display:flex;gap:8px;overflow-x:auto;position:relative}.chip{flex:none;border:1px solid rgba(63,224,255,.45);background:transparent;color:var(--cy);font:inherit;font-size:13px;padding:9px 13px;border-radius:18px;transition:background .25s,color .25s}
-.chip.on{background:var(--cy);color:#032033;font-weight:700}
-input,select{width:100%;background:rgba(10,30,52,.9);border:1px solid rgba(63,224,255,.35);color:var(--tx);font:inherit;padding:12px;border-radius:12px}
-.card{display:flex;flex-direction:column;gap:4px;transition:transform .2s}.card:active{transform:scale(.98)}
-.row{display:flex;justify-content:space-between;gap:8px;align-items:center}.mu{color:var(--mu);font-size:12px}
-.tag{font-family:Orbitron;font-size:10px;font-weight:700;padding:4px 7px;border-radius:6px;border:1px solid}
-.BID{color:var(--ok)}.CONDITIONAL{color:var(--am)}.NO-BID{color:#FF7A7A}.NEW{color:var(--cy)}
-.btn{background:var(--cy);color:#032033;border:0;font-family:Orbitron;font-size:11px;font-weight:700;letter-spacing:.08em;padding:13px;border-radius:10px;width:100%}
-.btn2{background:transparent;color:var(--cy);border:1px solid var(--cy)}
-nav{position:fixed;left:0;right:0;bottom:0;height:78px;background:rgba(4,10,23,.95);border-top:1px solid rgba(63,224,255,.3);display:grid;grid-template-columns:repeat(5,1fr);align-items:center;padding-bottom:10px}
-nav button{background:none;border:0;color:var(--mu);font-family:Orbitron;font-size:9px;letter-spacing:.12em;height:56px}nav button.on{color:var(--cy)}
-.sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-end;z-index:9}.sheet.open{display:flex}
-.sheet>div{width:100%;max-width:720px;margin:0 auto;background:#071428;border-top:1px solid var(--cy);border-radius:20px 20px 0 0;padding:16px;display:flex;flex-direction:column;gap:10px;max-height:85vh;overflow:auto}
-.hide{display:none!important}
-.mic{justify-self:center;width:60px;height:60px;border-radius:50%;margin-top:-26px;background:radial-gradient(circle at 40% 35%,#9ff0ff,var(--cy) 45%,#0A6E99)!important;color:#032033!important;font-size:22px!important;animation:pu 3s ease-in-out infinite}
-.mic.live{animation:pu .8s ease-in-out infinite}
-.hold{position:relative;overflow:hidden}.hold::after{content:"";position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,122,122,.35)}.hold.go::after{width:100%;transition:width 1.2s linear}
-#vbar{position:fixed;left:12px;right:12px;bottom:90px;z-index:8}
-</style></head><body>
-<div class="wrap" id="home">
- <div class="row"><div><div class="lbl">NASCENT · BID DESK</div><h1 id="greet">Hello, Parthav</h1></div><span class="lbl" style="color:var(--ok)">● ONLINE</span></div>
- <div class="orb" aria-hidden="true"><i class="r1"></i><i class="r2"></i><div class="core"></div></div>
- <div class="stats"><div class="hud"><div class="lbl">LIVE</div><div class="num" id="sLive">0</div></div><div class="hud"><div class="lbl">DUE 7 DAYS</div><div class="num" id="sDue" style="color:var(--or)">0</div></div><div class="hud"><div class="lbl">INBOX</div><div class="num" id="sIn">0</div></div></div>
- <div class="hud"><div class="lbl">PRIORITY QUEUE</div><div id="queue"></div></div>
-</div>
-<div class="wrap hide" id="tenders">
- <h1>Tenders</h1><input id="q" placeholder="Search tender no., T247 ID, client, name" oninput="draw()">
- <div class="chips" id="vchips"></div>
- <div class="chips" id="svchips"></div>
- <div class="chips"><button class="chip on" id="vList" onclick="mode='list';draw()">List</button><button class="chip" id="vCal" onclick="mode='cal';draw()">Calendar</button></div>
- <div class="row" style="gap:8px"><select id="sort" onchange="draw()"><option value="due">Sort: days left</option><option value="added">Sort: newest</option><option value="value">Sort: value</option><option value="client">Sort: client A–Z</option></select><button class="chip" onclick="dir*=-1;draw()" aria-label="Reverse sort">⇅</button></div>
- <div id="list" style="display:flex;flex-direction:column;gap:10px"></div>
-</div>
-<div class="wrap hide" id="inbox"><h1>Inbox</h1><div class="mu">Files shared from any app land here. Tap one to file it.</div><div id="ilist" style="display:flex;flex-direction:column;gap:10px"></div></div>
-<div class="wrap hide" id="add"><h1>Add</h1>
- <label class="btn" style="text-align:center">UPLOAD ZIP / RFP FROM PHONE<input type="file" multiple class="hide" onchange="pick(this.files)"></label>
- <label class="btn btn2" style="text-align:center">IMPORT T247 EXCEL<input type="file" accept=".xlsx,.xls,.csv" class="hide" onchange="t247(this.files[0])"></label>
- <div class="hud" style="display:flex;flex-direction:column;gap:8px"><div class="lbl">ADD BY TENDER NO.</div>
-  <input id="fNo" placeholder="Tender no. *"><input id="fT" placeholder="T247 ID"><input id="fName" placeholder="Tender name"><input id="fCl" placeholder="Client / authority">
-  <input id="fVal" type="number" placeholder="Value (₹ Cr)"><label class="mu">Bid closing date<input id="fDue" type="date"></label><label class="mu">Query deadline<input id="fQ" type="date"></label>
-  <select id="fV"><option>NEW</option><option>BID</option><option>CONDITIONAL</option><option>NO-BID</option></select>
-  <button class="btn" onclick="saveForm()">SAVE TENDER</button></div>
-</div>
-<nav><button class="on" onclick="go('home',this)">HOME</button><button onclick="go('tenders',this)">TENDERS</button><button class="mic" aria-label="Talk to Nova" onclick="listen()">🎙</button><button onclick="go('inbox',this)">INBOX</button><button onclick="go('add',this)">ADD</button></nav>
-<div class="sheet" id="sheet" onclick="if(event.target===this)this.classList.remove('open')"><div id="sheetBody"></div></div>
-<script>
-let T=[],I=[],view='All',dir=1,sv='',mode='list';
-const SV={'Due 7 days':t=>{const d=days(t.due);return d!==null&&d>=0&&d<=7},'Pre-bid open':t=>{const d=days(t.qd);return d!==null&&d>=0},'High value (≥5 Cr)':t=>(t.value||0)>=5,'Waiting for laptop':t=>!!t.queue,'CONDITIONAL':t=>t.verdict==='CONDITIONAL'};const STAGES=['All','New','Decided','Pre-bid','Bid prep','Submitted','Result'];
-const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function db(){return new Promise((r,j)=>{const o=indexedDB.open('bd',1);o.onupgradeneeded=()=>{o.result.createObjectStore('inbox',{autoIncrement:true});o.result.createObjectStore('tenders',{keyPath:'id'})};o.onsuccess=()=>r(o.result);o.onerror=j})}
-async function all(s){const d=await db();return new Promise(r=>{const out=[],c=d.transaction(s).objectStore(s).openCursor();c.onsuccess=()=>{const x=c.result;if(x){out.push({...x.value,_k:x.key});x.continue()}else r(out)}})}
-async function put(s,v,k){const d=await db();return new Promise(r=>{const t=d.transaction(s,'readwrite');k===undefined?t.objectStore(s).put(v):t.objectStore(s).put(v,k);t.oncomplete=r})}
-async function del(s,k){const d=await db();return new Promise(r=>{const t=d.transaction(s,'readwrite');t.objectStore(s).delete(k);t.oncomplete=r})}
-const days=d=>d?Math.ceil((new Date(d)-new Date().setHours(0,0,0,0))/864e5):null;
-function navB(id){return [...document.querySelectorAll('nav button')].find(b=>b.textContent.trim().toLowerCase()===id)}
-function go(id,b){['home','tenders','inbox','add'].forEach(x=>$(x).classList.toggle('hide',x!==id));document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('on',n===b))}
-async function load(){T=await all('tenders');I=await all('inbox');draw()}
-function draw(){
- const h=new Date().getHours();$('greet').textContent=(h<12?'Good morning':h<17?'Good afternoon':'Good evening')+', Parthav';
- const live=T.filter(t=>t.stage!=='Result');$('sLive').textContent=live.length;$('sDue').textContent=live.filter(t=>{const d=days(t.due);return d!==null&&d>=0&&d<=7}).length;$('sIn').textContent=I.length;
- const q=live.map(t=>({t,d:Math.min(...[days(t.qd),days(t.due)].filter(x=>x!==null&&x>=0),999)})).filter(x=>x.d<999).sort((a,b)=>a.d-b.d).slice(0,5);
- $('queue').innerHTML=q.length?q.map(({t,d})=>`<div class="row" style="padding:8px 0;border-top:1px solid rgba(63,224,255,.15)"><div><b>${esc(t.name||t.id)}</b><div class="mu">${esc(t.id)}${t.t247?' · T247 '+esc(t.t247):''}</div></div><span class="tag" style="color:${d<=2?'var(--or)':'var(--cy)'}">${d===0?'TODAY':d+' D'}</span></div>`).join(''):'<div class="mu" style="padding-top:8px">No deadlines yet. Add a tender or share a zip.</div>';
- $('vchips').innerHTML=STAGES.map(s=>`<button class="chip ${s===view?'on':''}" onclick="view='${s}';draw()">${s} ${s==='All'?T.length:T.filter(t=>t.stage===s).length}</button>`).join('');
- const qs=$('q').value.toLowerCase(),so=$('sort').value;
- let L=T.filter(t=>t.id!=='VAULT'&&(view==='All'||t.stage===view)&&(!sv||SV[sv](t))&&(!qs||[t.id,t.t247,t.name,t.client].join(' ').toLowerCase().includes(qs)));
- const key={due:t=>days(t.due)??9999,added:t=>-t.at,value:t=>-(t.value||0),client:t=>(t.client||'').toLowerCase()}[so];
- L.sort((a,b)=>(key(a)>key(b)?1:key(a)<key(b)?-1:0)*dir);
- $('svchips').innerHTML=Object.keys(SV).map(k=>`<button class="chip ${k===sv?'on':''}" onclick="sv=sv==='${k}'?'':'${k}';draw()">${k}</button>`).join('');
- $('vList').classList.toggle('on',mode==='list');$('vCal').classList.toggle('on',mode==='cal');
- if(mode==='cal'){const ev=[];L.forEach(t=>{if(t.qd)ev.push([t.qd,'Query deadline',t]);if(t.due)ev.push([t.due,'Bid closes',t])});ev.sort((a,b)=>a[0]<b[0]?-1:1);let last='';$('list').innerHTML=ev.filter(e=>days(e[0])>=0).map(([d,w,t])=>{const h=d!==last?`<div class="lbl" style="margin-top:8px">${new Date(d).toDateString().toUpperCase()}</div>`:'';last=d;return h+`<div class="hud card" onclick="openT('${esc(t.id)}')"><div class="row"><b>${esc(t.name||t.id)}</b><span class="tag" style="color:${w[0]==='Q'?'var(--am)':'var(--or)'}">${w.toUpperCase()}</span></div><span class="mu">${esc(t.id)}</span></div>`}).join('')||'<div class="mu">No dates ahead.</div>'}else
- $('list').innerHTML=L.map(t=>{const d=days(t.due);return`<div class="hud card" onclick="openT('${esc(t.id)}')"><div class="row"><span class="mu">${esc(t.id)}${t.t247?' · T247 '+esc(t.t247):''}</span><span class="mu" style="color:${d!==null&&d<=3?'var(--or)':''}">${d===null?'':d<0?'closed':d+' days left'}</span></div><b>${esc(t.name||'(no name yet)')}</b><span class="mu">${esc(t.client)}${t.value?' · ₹ '+t.value+' Cr':''}</span><div class="row" style="justify-content:flex-start;gap:6px"><span class="tag ${t.verdict}">${t.verdict}</span><span class="tag NEW">${t.stage}</span>${t.files?.length?`<span class="mu">${t.files.length} files</span>`:''}</div></div>`}).join('')||'<div class="mu">Nothing here.</div>';
- $('ilist').innerHTML=I.map(x=>`<div class="hud card" onclick="fileIt(${x._k})"><b>${esc(x.name)}</b><span class="mu">${x.size?(x.size/1048576).toFixed(1)+' MB · ':''}${new Date(x.at).toLocaleString()}</span>${x.hint?`<span class="mu" style="color:var(--cy)">Found tender no. ${esc(x.hint)}</span>`:''}</div>`).join('')||'<div class="mu">Inbox is empty.</div>';
-}
-async function saveForm(){const id=$('fNo').value.trim();if(!id)return alert('Tender no. is needed');
- const old=T.find(t=>t.id===id)||{files:[],stage:'New',at:Date.now(),log:[]};
- await put('tenders',{...old,id,t247:$('fT').value.trim()||old.t247,name:$('fName').value.trim()||old.name,client:$('fCl').value.trim()||old.client,value:+$('fVal').value||old.value,due:$('fDue').value||old.due,qd:$('fQ').value||old.qd,verdict:$('fV').value,log:[...(old.log||[]),{at:Date.now(),what:'Saved'}]});
- ['fNo','fT','fName','fCl','fVal','fDue','fQ'].forEach(i=>$(i).value='');await load();go('tenders',navB('tenders'))}
-const NO_RX=/(GEM\/\d{4}\/[A-Z]\/\d+|20\d\d_[A-Z0-9]+_\d+_\d+|\b\d{6,9}\b)/i;
-async function hint(file){const names=[file.name];if(/\.zip$/i.test(file.name)&&window.JSZip){try{const z=await JSZip.loadAsync(file);z.forEach(p=>names.push(p))}catch(e){}}
- const known=T.find(t=>names.some(n=>n.includes(t.id)||(t.t247&&n.includes(t.t247))));if(known)return{match:known.id,count:names.length-1};
- const m=names.join(' ').match(NO_RX);return{hint:m?m[1]:'',count:names.length-1}}
-async function pick(files){for(const f of files){const h=await hint(f);await put('inbox',{name:f.name,size:f.size,type:f.type,blob:f,at:Date.now(),hint:h.match||h.hint,match:h.match,count:h.count})}
- await load();go('inbox',navB('inbox'))}
-async function fileIt(k){const x=I.find(i=>i._k===k);if(!x)return;const h=x.blob&&!x.hint?await hint(x.blob):{};const tno=x.match||x.hint||h.match||h.hint||'';
- const match=T.find(t=>t.id===tno);$('sheetBody').innerHTML=`<div class="lbl">SEND TO BID DESK</div><b>${esc(x.name)}</b>
- ${match?`<div class="hud">Matches <b>${esc(match.name||match.id)}</b> (${esc(match.id)}) already in your pipeline.</div><button class="btn" onclick="attach(${k},'${esc(match.id)}')">ADD TO ${esc(match.id)}</button>`:''}
- <input id="sNo" placeholder="Tender no." value="${esc(tno)}"><button class="btn ${match?'btn2':''}" onclick="attach(${k},$('sNo').value.trim(),true)">NEW TENDER → BNB QUEUE</button>
- <button class="btn btn2" onclick="vault(${k})">SAVE TO COMPANY VAULT</button><button class="btn btn2 hold" onpointerdown="holdGo(this,()=>del('inbox',${k}).then(load).then(()=>$('sheet').classList.remove('open')))">HOLD TO DELETE</button>`;$('sheet').classList.add('open')}
-async function attach(k,id,isNew){if(!id)return alert('Enter the tender no.');const x=I.find(i=>i._k===k);let t=T.find(t=>t.id===id);
- if(!t)t={id,files:[],stage:'New',verdict:'NEW',at:Date.now(),log:[],queue:'BNB'};
- t.files=[...(t.files||[]),{name:x.name,size:x.size,blob:x.blob,at:Date.now()}];t.log=[...(t.log||[]),{at:Date.now(),what:(isNew?'Created from ':'Added ')+x.name}];
- await put('tenders',t);await del('inbox',k);$('sheet').classList.remove('open');await load();openT(id)}
-async function vault(k){const x=I.find(i=>i._k===k);await put('tenders',{id:'VAULT',name:'Company vault',client:'Nascent',stage:'Result',verdict:'NEW',at:0,files:[...((T.find(t=>t.id==='VAULT')||{}).files||[]),{name:x.name,size:x.size,blob:x.blob,at:Date.now()}]});await del('inbox',k);$('sheet').classList.remove('open');load()}
-function openT(id){const t=T.find(x=>x.id===id);if(!t)return;$('sheetBody').innerHTML=`<div class="lbl">${esc(t.id)}${t.t247?' · T247 '+esc(t.t247):''}</div><h1>${esc(t.name||'(no name yet)')}</h1><div class="mu">${esc(t.client)}</div>
- <div class="chips">${STAGES.slice(1).map(s=>`<button class="chip ${s===t.stage?'on':''}" onclick="stage('${esc(t.id)}','${s}')">${s}</button>`).join('')}</div>
- <div class="hud"><div class="lbl">KEY DATES</div><div>Query deadline: <b>${t.qd||'—'}</b></div><div>Bid closes: <b>${t.due||'—'}</b></div></div>
- <div class="hud"><div class="lbl">FILES · ${(t.files||[]).length}</div>${(t.files||[]).map((f,i)=>`<div class="row" style="padding:6px 0"><span>${esc(f.name)}</span><button class="chip" onclick="dl('${esc(t.id)}',${i})">Open</button></div>`).join('')||'<div class="mu">No files yet.</div>'}</div>
- ${t.queue?`<div class="hud" style="color:var(--am)">Waiting for laptop: BNB form will be built when the laptop link is on.</div>`:''}
- <div class="hud"><div class="lbl">HISTORY</div>${(t.log||[]).slice().reverse().map(l=>`<div class="mu">${new Date(l.at).toLocaleDateString()} · ${esc(l.what)}</div>`).join('')}</div>`;$('sheet').classList.add('open')}
-async function stage(id,s){const t=T.find(x=>x.id===id);t.stage=s;t.log=[...(t.log||[]),{at:Date.now(),what:'Moved to '+s}];await put('tenders',t);await load();openT(id)}
-function dl(id,i){const f=T.find(x=>x.id===id).files[i];const a=document.createElement('a');a.href=URL.createObjectURL(f.blob);a.download=f.name;a.click()}
-function holdGo(b,fn){b.classList.add('go');const t=setTimeout(()=>{b.classList.remove('go');fn()},1200);const stop=()=>{clearTimeout(t);b.classList.remove('go')};b.onpointerup=b.onpointerleave=stop}
-const col=(r,...k)=>{for(const key of Object.keys(r)){const n=key.toLowerCase().replace(/[^a-z0-9]/g,'');if(k.some(x=>n.includes(x)))return r[key]}return ''};
-const toDate=v=>{if(!v)return'';if(typeof v==='number')return new Date(Math.round((v-25569)*864e5)).toISOString().slice(0,10);const m=String(v).match(/(\d{1,2})[-\/.](\d{1,2}|[A-Za-z]{3})[-\/.](\d{2,4})/);if(m){const d=new Date(`${m[2]} ${m[1]} ${m[3].length===2?'20'+m[3]:m[3]}`);if(!isNaN(d))return d.toISOString().slice(0,10);const d2=new Date(+(m[3].length===2?'20'+m[3]:m[3]),+m[2]-1,+m[1]);if(!isNaN(d2))return d2.toISOString().slice(0,10)}const d=new Date(v);return isNaN(d)?'':d.toISOString().slice(0,10)};
-async function t247(f){if(!f||!window.XLSX)return;const wb=XLSX.read(await f.arrayBuffer());let n=0,u=0;
- for(const sh of wb.SheetNames)for(const r of XLSX.utils.sheet_to_json(wb.Sheets[sh],{defval:''})){
-  const id=String(col(r,'tenderno','refno','referenceno','tenderid','bidno')).trim(),tid=String(col(r,'t247','tender247','tid')).trim();if(!id&&!tid)continue;
-  const key=id||('T247-'+tid),old=T.find(t=>t.id===key||(tid&&t.t247===tid));
-  const est=+String(col(r,'estimated','tendervalue','value','cost')).replace(/[^0-9.]/g,'')||0,emd=+String(col(r,'emd')).replace(/[^0-9.]/g,'')||0;
-  const val=est?(est>1e5?est/1e7:est):(emd?emd/0.02/1e7:0);
-  const t={...(old||{files:[],stage:'New',verdict:'NEW',at:Date.now(),log:[]}),id:old?.id||key,t247:tid||old?.t247,name:String(col(r,'title','work','description','tendername','brief')).slice(0,160)||old?.name,client:String(col(r,'organisation','organization','department','authority','client')).slice(0,80)||old?.client,value:val?+val.toFixed(2):old?.value,due:toDate(col(r,'closing','lastdate','submissionend','duedate','bidend'))||old?.due,qd:toDate(col(r,'prebid','query'))||old?.qd};
-  t.log=[...(t.log||[]),{at:Date.now(),what:old?'Updated from T247 Excel':'Imported from T247 Excel'}];await put('tenders',t);old?u++:n++}
- await load();alert(`T247 import: ${n} new, ${u} updated`);go('tenders',navB('tenders'))}
-function say(t){$('vbar')?.remove();document.body.insertAdjacentHTML('beforeend',`<div id="vbar" class="hud"><div class="lbl">NOVA</div><div>${esc(t)}</div></div>`);setTimeout(()=>$('vbar')?.remove(),7000);try{const u=new SpeechSynthesisUtterance(t);u.lang='en-IN';speechSynthesis.speak(u)}catch(e){}}
-function listen(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)return say('Voice is not available in this browser.');const r=new R();r.lang='en-IN';r.interimResults=false;const m=document.querySelector('.mic');m.classList.add('live');r.onend=()=>m.classList.remove('live');r.onresult=e=>cmd(e.results[0][0].transcript);r.start();say('Listening…')}
-function cmd(q){const s=q.toLowerCase();const live=T.filter(t=>t.id!=='VAULT'&&t.stage!=='Result');
- const hit=T.find(t=>s.replace(/\s/g,'').includes(String(t.id).toLowerCase().replace(/\s/g,''))||(t.t247&&s.replace(/\s/g,'').includes(t.t247)));
- if(hit&&/open|show|kholo|batao/.test(s))return openT(hit.id),say('Opening '+(hit.name||hit.id));
- if(/due|deadline|week|aaj|today/.test(s)){const d=live.filter(t=>{const x=days(t.due),y=days(t.qd);return (x!==null&&x>=0&&x<=7)||(y!==null&&y>=0&&y<=7)});go('tenders',navB('tenders'));sv='Due 7 days';draw();return say(d.length?`${d.length} deadlines this week. Nearest: ${d.sort((a,b)=>(days(a.qd??a.due))-(days(b.qd??b.due)))[0].name||d[0].id}.`:'No deadlines in the next 7 days.')}
- if(/conditional/.test(s)){go('tenders',navB('tenders'));sv='CONDITIONAL';draw();return say(`${live.filter(t=>t.verdict==='CONDITIONAL').length} conditional tenders.`)}
- if(/inbox|file|share/.test(s)){go('inbox',navB('inbox'));return say(`${I.length} items in inbox.`)}
- if(/add|new tender|import|excel/.test(s)){go('add',navB('add'));return say('Add screen open. Upload a zip or T247 Excel.')}
- if(/tender|pipeline|list/.test(s)){go('tenders',navB('tenders'));return say(`${live.length} live tenders.`)}
- if(/home|summary|brief/.test(s)){go('home',navB('home'));return say(`${live.length} live tenders, ${I.length} in inbox.`)}
- say('Heard: "'+q+'". Try: what is due this week, open 754112, show conditional, import Excel.')}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(e=>say('App setup problem: '+e.message));
-load().then(()=>{const p=new URLSearchParams(location.search);
- if(p.has('shared')){history.replaceState(null,'','./');go('inbox',navB('inbox'));const n=+p.get('shared');say(n?`${n} file${n>1?'s':''} received. Tap it to file it.`:'Share arrived but no file came with it. Try sharing the file itself, not a link.')}
- else if(p.has('shareerr')){history.replaceState(null,'','./');go('inbox',navB('inbox'));say('Share failed: '+p.get('shareerr')+'. Send this message to Claude.')}
- if(!navigator.serviceWorker?.controller)setTimeout(()=>{if(!navigator.serviceWorker?.controller)say('First-time setup done. Close Bid Desk fully and open it again, then share.')},2500)});
-</script></body></html>
+<link rel="stylesheet" href="app.css">
+</head><body>
+<div id="scan" aria-hidden="true"></div>
+<header id="top"><div><div class="lbl" id="crumb">NASCENT · BID DESK</div><h1 id="title">Home</h1></div>
+ <div class="row" style="gap:6px"><button class="ib" aria-label="Search" onclick="App.searchOpen()">⌕</button><button class="ib" aria-label="Alerts" onclick="App.go('alerts')">🔔<span id="badge" class="badge hide">0</span></button></div>
+</header>
+<div id="gsearch" class="hide"><input id="gq" placeholder="Search tender no., T247 ID, client, file, note" oninput="App.gsearch()" aria-label="Search"><div id="gres"></div></div>
+<main id="view"></main>
+<nav id="nav" aria-label="Main">
+ <button data-v="home" class="on">HOME</button><button data-v="pipeline">PIPELINE</button>
+ <button class="mic" aria-label="Talk to Nova" onclick="Nova.listen()">🎙</button>
+ <button data-v="inbox">INBOX<span id="ibadge" class="badge hide">0</span></button><button data-v="modules">MODULES</button>
+</nav>
+<div class="sheet" id="sheet"><div class="sbody" id="sbody"></div></div>
+<div id="menu" class="hide" role="menu"></div>
+<div id="toast" class="hud hide"></div>
+<script src="app.js"></script>
+</body></html>
