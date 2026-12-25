@@ -49,3 +49,35 @@ window.rereadTender=async id=>{const t=T(id);const items=[];for(const f of(t.fil
 const _inb=V.inbox;V.inbox=()=>{const n=(S.inbox||[]).filter(x=>/\.(pdf|docx?|zip)$/i.test(x.name||'')||/pdf|zip|word/.test(x.type||'')).length;return (n>=1?`<button class="btn" style="margin-bottom:8px" onclick="readInboxAll()">⚡ SMART READ ${n>1?'ALL '+n+' FILES AS ONE TENDER':'THIS FILE'} (zip OK)</button>`:'')+_inb()};
 const _ten=V.tender;V.tender=id=>{const h=_ten(id);const t=T(id);if(!t)return h;const docs=t.docs||[];const b=`<div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-start;margin:6px 0"><button class="chip" onclick="rereadTender('${esc(id)}')">♻ Re-read all files (replace old)</button><label class="chip">➕ Add files<input type="file" multiple class="hide" onchange="App.addFiles('${esc(id)}',[...this.files]).then(()=>rereadTender('${esc(id)}'))"></label>${docs.length?`<span class="mu">${docs.length} document(s) read</span>`:''}</div>`;const i=h.indexOf('<div class="hud col" style="border-color:rgba(255,138,61,.5)">');return i>0?h.slice(0,i)+b+h.slice(i):h+b};
 })();
+/* v11.1 — GeM bid document reader (Bid Details table, Hindi + English labels) + better name/client guards */
+(function(){
+const _ex=Smart.extract.bind(Smart);
+const num=s=>+(String(s||'').replace(/[^\d.]/g,''))||0;
+const dt=s=>{const m=String(s||'').match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/);return m?`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`:''};
+const hin=s=>s.replace(/\([^)\n]*[\u0900-\u097F][^)\n]*\)/g,'').replace(/[\u0900-\u097F\u200c\u200d]+/g,'').replace(/ \/ ?(?=\s)/g,' ').replace(/[ \t]{2,}/g,' ');
+const after=(txt,re,span=160)=>{const m=txt.match(re);if(!m)return'';return hin(txt.slice(m.index+m[0].length,m.index+m[0].length+span+200)).replace(/^[\s:\-\/|()]+/,'').slice(0,span)};
+const cut=s=>s.split(/\n|\s{3,}|(?=(?:Ministry\s*\/|Department Name|Organi[sz]ation Name|Office Name|Item Category|Bid End|Bid Opening|Bid Offer|Contract Period|Estimated Bid|EMD|ePBG|Type of Bid|Total Quantity|Minimum Average|Years of Past|MSE|Startup|Document required|Bid to RA|Primary product|Time allowed|Inspection|Evaluation Method|Arbitration|Mediation|Past Performance|Bid Details|Pre[- ]?Bid)\b)/)[0].replace(/^[\s\/:]+|[\s\/:]+$/g,'').trim();
+Smart.extract=function(txt){const x=_ex(txt);
+ if(/GEM\/20\d{2}\/[BR]\/\d+/i.test(txt)){const g=txt.match(/GEM\/20\d{2}\/[BR]\/\d+/i)[0].toUpperCase();x.id=g;x.portalName='GeM';x.portal='https://bidplus.gem.gov.in/all-bids';
+  const due=dt(after(txt,/Bid End Date\s*\/?\s*Time/i,40));if(due)x.due=due;
+  const op=dt(after(txt,/Bid Opening Date\s*\/?\s*Time/i,40));if(op)x.open=op;
+  const pb=dt(after(txt,/Pre[- ]?Bid Date\s*(?:and|&)?\s*Time/i,40));if(pb)x.pbm=pb;
+  const emd=num(cut(after(txt,/EMD Amount/i,40)));if(emd)x.emd=emd;
+  const est=num(cut(after(txt,/Estimated Bid Value/i,40)));if(est)x.value=+(est/1e7).toFixed(4);
+  const org=cut(after(txt,/Organi[sz]ation Name/i,120)),off=cut(after(txt,/Office Name/i,120)),dep=cut(after(txt,/Department Name/i,120)),min=cut(after(txt,/Ministry\s*\/\s*State Name/i,120));
+  const cl=[off,org,dep].filter(s=>s&&s.length>2&&!/^na$/i.test(s));if(cl.length)x.client=[...new Set(cl)].slice(0,2).join(', ')+(min&&!/^na$/i.test(min)?' ('+min+')':'');
+  const item=cut(after(txt,/Item Category/i,260));if(item&&item.length>5)x.name=item.replace(/\s*\(\s*Q\d\s*\)\s*$/,'');
+  const per=cut(after(txt,/Contract Period/i,60));if(per)x.period=per;
+  const pq=x.pq||[];const to=cut(after(txt,/Minimum Average Annual Turnover of the bidder[^\n]{0,40}?\)/i,60));if(to&&num(to))pq.unshift({c:'Turnover',req:`Minimum Average Annual Turnover of the bidder (For 3 Years): ${to}`,our:'',st:'Fix by query'});
+  const ex=cut(after(txt,/Years of Past Experience Required[^\n]{0,40}?service/i,40));if(ex&&num(ex))pq.unshift({c:'Similar work',req:`Years of Past Experience Required for same/similar service: ${ex}`,our:'',st:'Fix by query'});
+  const mse=cut(after(txt,/MSE Exemption for Years Of Experience and Turnover/i,20));if(mse)x.mseExempt=/yes/i.test(mse);
+  const co=S.settings.company||{};pq.forEach(p=>{if(p.c==='Turnover'&&co.avgTurnover3&&!p.our){const need=Smart.money(p.req)/1e7;if(need){p.our=`Nascent avg turnover (3 FY, CA): ₹ ${co.avgTurnover3} Cr`;p.st=co.avgTurnover3>=need?'Met':'Fix by query'}}
+   if(x.mseExempt&&(p.c==='Turnover'||p.c==='Similar work'))p.our=(p.our?p.our+'\n':'')+'GeM: MSE exemption for experience and turnover = Yes (Nascent Udyam registration can be used)'});
+  x.pq=pq}
+ /* guards: a sentence is not a tender name, a generic word is not a client */
+ if(x.name&&(/^[a-z]/.test(x.name)||/deadline|shall|thereafter|bidder|hereby|will be|must be/i.test(x.name)||x.name.split(' ').length>40))x.name='';
+ if(!x.name){const t=txt.match(/(?:request for proposal|rfp|e-?tender|notice inviting tender|nit)\s*(?:for|:)\s*([A-Z][^\n]{15,180})/i);if(t)x.name=t[1].replace(/\s*\[p\.\d+\].*$/,'').trim()}
+ if(x.client&&/^(competent|the|concerned|said|tendering|procuring) authority$/i.test(x.client))x.client='';
+ return x};
+/* GeM turnover check uses Nascent data like other PQ items */
+})();
