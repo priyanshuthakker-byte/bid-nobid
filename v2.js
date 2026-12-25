@@ -150,3 +150,14 @@ Smart.extract=function(txt){const x=_extract(txt);const co=S.settings.company||{
   if(p.c==='Certification'){const have=S.vault.filter(v=>/iso|cmmi/i.test(v.name)).map(v=>v.name.toLowerCase());const need=(p.req.match(/ISO\s*\d{4,5}|CMMI(?:\s*(?:Level|ML|L)\s*\d)?/gi)||[]);if(need.length){const miss=need.filter(n=>!have.some(h=>h.includes(n.toLowerCase().replace(/\s/g,' ').split(':')[0].slice(0,8))));p.our=miss.length?'Missing: '+miss.join(', '):'All in vault';p.st=miss.length?'Fix by query':'Met'}}});
  return x};
 V.settings=(old=>function(){return old()+`<div class="hud col"><div class="lbl">NASCENT DATA</div><span class="mu">${S.settings.nascentLoaded?`Loaded: ${S.vault.length} vault documents, ${S.projects.length} projects, ${S.team.length} staff. Avg turnover (3 FY): ₹ ${S.settings.company?.avgTurnover3} Cr.`:'Not loaded. Pick BidDesk_Nascent_Data.json, which Claude sent you. It stays only on this phone.'}</span><label class="btn btn2" style="text-align:center">LOAD NASCENT DATA FILE<input type="file" accept=".json" class="hide" onchange="Imp.seed(true,this.files[0])"></label></div>`})(V.settings);
+/* ---------- Back navigation: header back button + Android back gesture ---------- */
+(function(){const ROOT=['home','pipeline','inbox','modules'];const stack=[];let popping=false;
+ const hdr=$('top');const bb=document.createElement('button');bb.className='ib';bb.id='backBtn';bb.setAttribute('aria-label','Back');bb.textContent='‹';bb.style.cssText='font-size:26px;margin-right:8px;flex:none';bb.onclick=()=>history.back();hdr.insertBefore(bb,hdr.firstChild);hdr.firstChild.nextSibling.style.flex='1';
+ const show=()=>bb.classList.toggle('hide',ROOT.includes(App.cur)&&!stack.length);
+ const _go=App.go.bind(App);
+ App.go=function(v,p){const same=App.cur===v&&App.param===p;if(!popping&&!same){stack.push([App.cur,App.param]);history.pushState({bd:stack.length},'')}_go(v,p);if(ROOT.includes(v)&&!popping&&['home','pipeline','inbox','modules'].includes(v)&&stack.length>20)stack.splice(0,stack.length-20);show()};
+ window.addEventListener('popstate',()=>{if($('sheet').classList.contains('open')){closeSheet();history.pushState({bd:stack.length},'');return}
+  if(!$('menu').classList.contains('hide')){$('menu').classList.add('hide');history.pushState({bd:stack.length},'');return}
+  const prev=stack.pop();if(prev){popping=true;_go(prev[0],prev[1]);popping=false;show()}else if(App.cur!=='home'){popping=true;_go('home');popping=false;show();history.pushState({bd:0},'')}});
+ const _sheet=window.sheet;window.sheet=function(h){_sheet(h)};
+ history.replaceState({bd:0},'');show()})();
