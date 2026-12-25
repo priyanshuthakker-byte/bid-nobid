@@ -15,12 +15,12 @@ Smart.pdfText=async function(buf,maxPages=300){const lib=await this.pdfjs();cons
   s+=line.trim();out+=`\n[p.${p}] `+s.replace(/\n{3,}/g,'\n\n')}
  return out};
 /* read anything: pdf, docx, zip (nested), many files */
-Smart.read=async function(blob,name,onp){const list=[];const files=[];let skipped=[];
+Smart.read=async function(blob,name,onp){this._sigs=new Set();const list=[];const files=[];let skipped=[];
  async function walk(b,n,depth){const k=await kind(b,n);if(k==='zip'&&depth<4){const z=await (await zipLib()).loadAsync(b);const E=[];z.forEach((p,f)=>{if(!f.dir&&!/__MACOSX|\/\.|^\./.test(p))E.push(f)});for(const f of E){const nb=await f.async('blob');await walk(nb,f.name.split('/').pop(),depth+1)}}
   else if(k==='pdf'||k==='docx'||k==='text')list.push({b,n,k});else{files.push(n);if(k==='rar')skipped.push(n+' (RAR: unzip it first)')}}
  if(Array.isArray(blob)){for(const x of blob)await walk(x.blob,x.name,0)}else await walk(blob,name,0);
  list.sort((a,b)=>ORDER(a.n)-ORDER(b.n));const per=[];let txt='';
- for(let i=0;i<list.length&&i<40;i++){const{b,n,k}=list[i];onp?.(i/list.length,n);let t='';try{t=k==='pdf'?await this.pdfText(await b.arrayBuffer()):k==='docx'?await this.docxText(await b.arrayBuffer()):await b.text()}catch(e){skipped.push(n+' (could not open)')}
+ for(let i=0;i<list.length&&i<40;i++){const{b,n,k}=list[i];onp?.(i/list.length,n);let t='';try{t=k==='pdf'?await this.pdfText(await b.arrayBuffer()):k==='docx'?await this.docxText(await b.arrayBuffer()):(await b.text()).replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<\/(tr|p|div|h\d|li)>/gi,'\n').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&');const sig=t.replace(/\s+/g,'').slice(0,3000);if(sig.length>200&&(this._sigs=this._sigs||new Set()).has(sig)){skipped.push(n+' (same as another file)');continue}if(sig.length>200)this._sigs.add(sig)}catch(e){skipped.push(n+' (could not open)')}
   files.push(n);if(t.replace(/\s/g,'').length<150&&k==='pdf')skipped.push(n+' (scanned, no text)');per.push({n,ids:ids(t),name:(t.match(/(?:name of (?:the )?(?:work|project|assignment)|title of (?:the )?(?:work|project|tender))\s*[:\-]?\s*(.{15,160}?)(?:\.|\n)/i)||[])[1]||''});txt+=`\n\n=== ${n} ===\n`+t}
  this._per=per;this._skipped=skipped;return{txt,files}};
 /* tender identity of a document */
@@ -38,7 +38,7 @@ const _run=Smart.run.bind(Smart);Smart.run=async function(blob,name,existingId){
 /* save: overwrite old reading + old outputs */
 const _save=Smart.save.bind(Smart);Smart.save=async function(eid){const id=(document.getElementById('x_id')?.value||eid||'').trim();const old=T(eid||id);
  if(old&&old.rfpText){const rm=(old.files||[]).filter(f=>/^(BNB|PBQ)_/.test(f.name)||f.name===this._name);for(const f of rm)try{await DB.del('files',f.fid)}catch(e){}old.files=(old.files||[]).filter(f=>!rm.includes(f));delete old.brain;old.pq=[];old.queries=(old.queries||[]).filter(q=>q.sent);touch(old,'Re-read: old reading and old BNB / pre-bid files replaced')}
- const r=await _save(eid);const t=T(id)||T(eid);if(t&&this._per){t.docs=this._per.map(p=>({n:p.n,ids:p.ids}));await saveT(t)}return r};
+ const r=await _save(eid);const t=T(id)||T(eid);if(t&&this._per){t.docs=this._per.map(p=>({n:p.n,ids:p.ids}));if(this._x&&this._x.dueOrig)t.dueOrig=this._x.dueOrig;if(this._x&&this._x.corrN)t.corrN=this._x.corrN;await saveT(t)}return r};
 /* many files at once */
 Smart.runMany=async function(items,existingId){this._many=items;const Z=await zipLib();const z=new Z();items.forEach(i=>z.file(i.name,i.blob));const blob=await z.generateAsync({type:'blob'});return this.run(blob,`Tender documents (${items.length} files).zip`,existingId)};
 window.readInboxAll=async()=>{const L=(S.inbox||[]).filter(x=>/\.(pdf|docx?|zip)$/i.test(x.name||'')||/pdf|zip|word/.test(x.type||''));if(!L.length)return toast('No tender documents in Inbox');await Smart.runMany(L.map(x=>({name:x.name,blob:x.blob})));window._fromInbox=L.map(x=>x._k)};
@@ -74,6 +74,7 @@ Smart.extract=function(txt){const x=_ex(txt);
   const co=S.settings.company||{};pq.forEach(p=>{if(p.c==='Turnover'&&co.avgTurnover3&&!p.our){const need=Smart.money(p.req)/1e7;if(need){p.our=`Nascent avg turnover (3 FY, CA): ₹ ${co.avgTurnover3} Cr`;p.st=co.avgTurnover3>=need?'Met':'Fix by query'}}
    if(x.mseExempt&&(p.c==='Turnover'||p.c==='Similar work'))p.our=(p.our?p.our+'\n':'')+'GeM: MSE exemption for experience and turnover = Yes (Nascent Udyam registration can be used)'});
   x.pq=pq}
+ const LD=window.latestDates?latestDates(txt):{};if(LD.due&&(!x.due||LD.due>x.due)){x.dueOrig=x.due;x.due=LD.due;if(LD.open)x.open=LD.open;x.corrN=LD.n}
  /* guards: a sentence is not a tender name, a generic word is not a client */
  if(x.name&&(/^[a-z]/.test(x.name)||/deadline|shall|thereafter|bidder|hereby|will be|must be/i.test(x.name)||x.name.split(' ').length>40))x.name='';
  if(!x.name){const t=txt.match(/(?:request for proposal|rfp|e-?tender|notice inviting tender|nit)\s*(?:for|:)\s*([A-Z][^\n]{15,180})/i);if(t)x.name=t[1].replace(/\s*\[p\.\d+\].*$/,'').trim()}
