@@ -49,7 +49,7 @@ function tqFrom(txt){if(!txt)return null;const m=txt.match(/(technical (evaluati
 const pageOf=(txt,frag)=>{if(!txt||!frag)return'';const i=txt.indexOf(frag.slice(0,60));if(i<0)return'';const m=txt.slice(0,i).match(/\[p\.(\d+)\](?![\s\S]*\[p\.\d+\])/);return m?'p.'+m[1]:''};
 /* ---------- the BNB brain ---------- */
 function buildD(t){const txt=t.rfpText||'';const x=txt?Smart.extract(txt):{pq:[]};const need=[];const today=iso(Date.now());
- const qOpen=!!t.qd&&days(t.qd)>=0;const all=[t.name,t.cat,t.notes,txt.slice(0,30000)].join(' ');
+ const qKnown=!!(t.qd||t.pbm);const qOpen=t.qd?days(t.qd)>=0:t.pbm?days(t.pbm)>=0:(days(t.due)??1)>=0;if(!qKnown)need.push('Pre-bid query date not found: treated as OPEN (CONDITIONAL). Check the tender for the query / pre-bid date.');const all=[t.name,t.cat,t.notes,txt.slice(0,30000)].join(' ');
  if(!txt||txt.length<600||(x.pages&&txt.length/x.pages<250))need.push('RFP text not readable (scanned / not Smart-read). Claude must read the RFP.');
  const pq=pqFrom(txt)||(x.pq||[]).map((p,i)=>({...p,page:pageOf(txt,p.req)}));if(!pq.length)need.push('PQ / eligibility clauses not found in the text.');
  const fails=pq.filter(p=>p.st==='Fix by query'),unsure=fails.filter(p=>!p.our);
