@@ -13,7 +13,7 @@ window.pqNumbered=function(elig){if(!elig)return[];const parts=(' '+elig).split(
   else if(/goods? and service tax|\bgst\b|\bpan\b/.test(lo)&&req.length<160)p={c:'Registration',st:'Met',our:'Nascent PAN / GST registration available'};
   else if(/provident fund|employee(s)? state insur|\bepf\b|\besic\b/.test(lo))p={c:'Registration',st:'Met',our:'Nascent PF / ESIC registration (HR)'};
   else if(/income tax return|\bitr\b/.test(lo))p={c:'ITR',st:'Met',our:'ITR copies of the last 3 FY (Accounts)'};
-  else if(/workm[ae]n('s)? compensation|insurance/.test(lo))p={c:'Insurance',st:'Fix by query',our:'Workmen compensation policy: check with HR, arrange before submission'};
+  else if(/workm[ae]n('s)? compensation|insurance/.test(lo))p={c:'Insurance',st:'To arrange',our:'Workmen compensation policy: check with HR, arrange before submission'};
   else if(/proprietorship|private limited|public limited|partnership firm|registration certificate|companies act/.test(lo)&&!/experience|turnover/.test(lo))p={c:'Registration',st:'Met',our:'Nascent: Private Limited Company, incorporated 2006 (CIN)'};
   else if(/completion certificate|work order|orders are required|developed a computer application|experience/.test(lo)&&!/turnover/.test(lo)){p=checkPQ({c:'Other',req:'Experience: '+req,our:'',st:'Fix by query'});p.c='Similar work';if(!p.our){p.judge=true;p.our='Check Nascent past projects against this exact count / type'}}
   else p=checkPQ({c:'Other',req,our:'',st:'Fix by query'});
