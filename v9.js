@@ -15,7 +15,7 @@ const DEF=[['Software licence / subscription sale','licen[cs]e(s)? (supply|renew
  ['Electrical / plumbing / furniture','electrical work|electrification|plumbing|furniture|air conditioner|solar (panel|plant)|street ?light'],
  ['Uniforms / goods supply','uniform|garments|shoes|blankets|sports goods|kitchen items|groceries']];
 const rules=()=>S.settings.skipRules||DEF;const keep=/\b(design(ing)?,? develop|develop(ment)? (and|&|of)|implementation of|web ?gis|gis (based|portal|application)|e-?gov|portal development|application development|software development)\b/i;
-window.skipWhy=t=>{if(t.verdictBy==='me'||t.keep)return null;const txt=[t.name,t.cat,t.notes].join(' ').toLowerCase();for(const[l,r]of rules()){try{if(new RegExp(r,'i').test(txt)){if(keep.test(txt)&&/licen|hardware|supply|amc/i.test(l))return null;return l}}catch(e){}}return null};
+window.skipWhy=t=>{if(t.verdictBy==='me'||t.keep)return null;const txt=[t.name,t.cat,/^Risks:/.test(t.notes||'')?'':t.notes].join(' ').toLowerCase();for(const[l,r]of rules()){try{if(new RegExp(r,'i').test(txt)){if(keep.test(txt)&&/licen|hardware|supply|amc/i.test(l))return null;return l}}catch(e){}}return null};
 function skip(t,why){t.skipped=why;t.skipAt=Date.now();t.stage='Dropped';t.archived=true;t.dropReason=why;touch(t,'Auto-skipped: '+why)}
 /* ---------- 2. sweep: skip / expire / duplicates / old junk ---------- */
 async function clean(silent){let s=0,e=0,d=0;const PRE=['Screening','Decided'];
