@@ -77,4 +77,4 @@ const _pip=V.pipeline;V.pipeline=(...a)=>{const live=S.tenders.filter(t=>!t.arch
 /* entries: Reports */
 const _rep=V.reports;if(_rep)V.reports=(...a)=>`<div class="hud col"><b>📊 Monthly work report</b><div class="mu">Styled Excel for the heads: summary, tender-wise and date-wise work, from the app's activity.</div><div class="row" style="gap:8px"><input type="month" id="wr_m" value="${today().slice(0,7)}" style="flex:1"><button class="btn" style="width:auto" onclick="workReport(document.getElementById('wr_m').value)">⬇ EXCEL</button></div></div>`+_rep(...a);
 })();
-window.BD_VER='2026.12.26 · v38';
+window.BD_VER='2026.12.26 · v41';

@@ -10,7 +10,7 @@ const _sd=Imp.seed.bind(Imp);Imp.seed=async function(force,file){try{const d=JSO
 let docxP=null;const loadDocx=()=>docxP||(docxP=new Promise((r,j)=>{if(window.docx)return r(window.docx);const s=document.createElement('script');s.src='docx.iife.js';s.onload=()=>r(window.docx);s.onerror=j;document.head.appendChild(s)}));
 const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 const deep=v=>typeof v==='string'?v.replace(/^[\s\uF000-\uF8FF\u25A1\u25AA\u25CF\u2022\u27A2\u00A7\u00D8]+(?=\S)/,'').replace(/[\uF000-\uF8FF]/g,'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,''):Array.isArray(v)?v.map(deep):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,deep(x)])):v;
-async function runScript(name,D,argv){D=deep(D);const dx=await loadDocx();if(!BR||!BR.scripts||!BR.scripts[name])throw new Error('Brain file not loaded');
+async function runScript(name,D,argv){D=deep(window.BrainHook?BrainHook(name,D):D);const dx=await loadDocx();if(!BR||!BR.scripts||!BR.scripts[name])throw new Error('Brain file not loaded');
  const out={};let last=0;const files={...(BR.files||{}),'/in/data.json':JSON.stringify(D)};
  const get=p=>{const k=Object.keys(files).find(f=>p.endsWith(f.replace(/^\//,'')));return k?files[k]:null};
  const fs={readFileSync:(p,enc)=>{const v=get(String(p));if(v==null)throw new Error('no file '+p);if(typeof v==='string'&&v.startsWith('b64:'))return b64(v.slice(4));return v},existsSync:p=>get(String(p))!=null,writeFileSync:(p,b)=>{out[String(p).split('/').pop()]=b;last=Date.now()},mkdirSync:()=>{}};
