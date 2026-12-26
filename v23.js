@@ -161,8 +161,8 @@ V.home=()=>{const L=S.tenders.filter(t=>!t.archived&&LIVE.includes(t.stage));con
 if(typeof TITLES!=='undefined'){TITLES.help='Help';TITLES.learn='Learning';TITLES.skiprules='Never-bid rules'}
 
 /* sentence case for ALL-CAPS buttons, keeping acronyms */
-const AC=new Set(['BNB','EMD','PQ','TQ','RFP','T247','GEM','PBG','BG','JV','OCR','PDF','CA','ISO','AI','MSME','MSE','DD','PBQ','NIT','LOA','WO','CC','GST','PAN','UDYAM','URL','ID','IT','GIS','SOW','PPT','XLS','OK','MOU','NIC','MIS','EOI','RFQ','WHATSAPP','SMC','AMC','NHAI']);
-const fixw=w=>{if(/[0-9\/@_.-]/.test(w.replace(/[.:,·]$/,'')))return w;const b=w.replace(/[^A-Z0-9]/g,'');if(AC.has(b))return b==='WHATSAPP'?w.replace(b,'WhatsApp'):b==='GEM'?w.replace(b,'GeM'):w;return w.toLowerCase()};
+const AC=new Set(['BNB','EMD','PQ','TQ','RFP','T247','GEM','PBG','BG','JV','OCR','PDF','CA','ISO','AI','MSME','MSE','DD','PBQ','NIT','LOA','WO','CC','GST','PAN','UDYAM','URL','ID','IT','GIS','SOW','PPT','XLS','OK','MOU','NIC','MIS','EOI','RFQ','WHATSAPP','SMC','AMC','NHAI','GMAIL','EXCEL','WORD','DRIVE','CLAUDE','NOVA','NASCENT','CHROME','GOOGLE']);
+const fixw=w=>{if(/[0-9\/@_.-]/.test(w.replace(/[.:,·]$/,'')))return w;const b=w.replace(/[^A-Z0-9]/g,'');const PN={WHATSAPP:'WhatsApp',GEM:'GeM',GMAIL:'Gmail',EXCEL:'Excel',WORD:'Word',DRIVE:'Drive',CLAUDE:'Claude',NOVA:'Nova',NASCENT:'Nascent',CHROME:'Chrome',GOOGLE:'Google'};if(AC.has(b))return PN[b]?w.replace(b,PN[b]):w;return w.toLowerCase()};
 function sentence(root){(root||document).querySelectorAll('#view button,#view .btn,#sbody button,#sbody .btn,#view .lbl').forEach(el=>{const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n,first=true;while(n=w.nextNode()){const t=n.nodeValue;if(!/[A-Z]{3}/.test(t)||/[a-z]/.test(t))continue;let s=t.split(/(\s+)/).map(fixw).join('');if(first)s=s.replace(/^(\W*)([a-z])/,(m,p,c)=>p+c.toUpperCase());first=false;n.nodeValue=s}})}
 window.sentence=sentence;new MutationObserver(()=>{clearTimeout(window._sc);window._sc=setTimeout(()=>sentence(),40)}).observe(document.body,{childList:true,subtree:true});
 /* refresh hook */
