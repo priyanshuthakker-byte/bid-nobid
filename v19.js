@@ -69,7 +69,7 @@ const _ten=V.tender;V.tender=id=>{let h=_ten(id);const t=T(id);if(!t)return h;
  const resp=(t.queries||[]).length?`<div class="row" style="gap:8px;margin:6px 0"><button class="chip" onclick="checkResp('${esc(id)}')">💬 Check pre-bid response${(t.queries||[]).some(q=>q.resp)?' · '+t.queries.filter(q=>q.st==='Accepted').length+' accepted':''}</button></div>`:'';
  h=h+ck;
  /* wrap blocks into collapsible sections (in the browser, after render) */
- setTimeout(()=>{const v=document.getElementById('view');if(!v||App.cur!=='tender')return;[...v.children].forEach(el=>{if(el.tagName==='DETAILS')return;const tx=el.textContent||'';let g=el.dataset.acc?[el.dataset.acc]:GROUPS.find(([,r])=>r.test(tx.slice(0,160)));if(!g)return;const d=document.createElement('details');d.className='acc';const open=/Fit|OFFLINE BRAIN|YOUR BNB/.test(g[0]);if(open)d.open=true;d.innerHTML=`<summary>${g[0]}</summary><div class="accb"></div>`;el.parentNode.insertBefore(d,el);d.querySelector('.accb').appendChild(el)})},0);
+ setTimeout(()=>{const v=document.getElementById('view');if(!v||App.cur!=='tender')return;[...v.children].forEach(el=>{if(el.tagName==='DETAILS')return;const tx=el.textContent||'';let g=el.dataset.acc?[el.dataset.acc]:GROUPS.find(([,r])=>r.test(tx.slice(0,160)));if(!g)return;const d=document.createElement('details');d.className='acc';const open=/Fit|offline brain|YOUR BNB/i.test(g[0]);if(open)d.open=true;d.innerHTML=`<summary>${g[0]}</summary><div class="accb"></div>`;el.parentNode.insertBefore(d,el);d.querySelector('.accb').appendChild(el)})},0);
  const i=h.indexOf('<div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-start;margin:4px 0 8px">');return i>0?h.slice(0,i)+resp+h.slice(i):resp+h};
 /* pipeline: summary strip on top */
 const _pip=V.pipeline;V.pipeline=(...a)=>{const live=S.tenders.filter(t=>!t.archived);const d7=live.filter(t=>{const d=days(t.due);return d!==null&&d>=0&&d<=7}).length;const val=live.reduce((a,t)=>a+(+t.value||0),0);
@@ -77,4 +77,4 @@ const _pip=V.pipeline;V.pipeline=(...a)=>{const live=S.tenders.filter(t=>!t.arch
 /* entries: Reports */
 const _rep=V.reports;if(_rep)V.reports=(...a)=>`<div class="hud col"><b>📊 Monthly work report</b><div class="mu">Styled Excel for the heads: summary, tender-wise and date-wise work, from the app's activity.</div><div class="row" style="gap:8px"><input type="month" id="wr_m" value="${today().slice(0,7)}" style="flex:1"><button class="btn" style="width:auto" onclick="workReport(document.getElementById('wr_m').value)">⬇ EXCEL</button></div></div>`+_rep(...a);
 })();
-window.BD_VER='2026.12.26 · v42';
+window.BD_VER='2026.12.26 · v43';
