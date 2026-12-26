@@ -29,7 +29,7 @@ async function clean(silent){let s=0,e=0,d=0;const PRE=['Screening','Decided'];
  const ik=S.settings.inboxKeep??15;try{for(const x of(S.inbox||[]))if(x.at&&Date.now()-x.at>ik*864e5){await DB.del('inbox',x._k)}await loadInbox()}catch(err){}
  if(s||e||d){await save('tenders')}if(before!==S.tasks.length)await save('tasks');S.settings.lastClean=Date.now();await save('settings');
  if(!silent&&(s||e||d))toast(`Cleaned: ${s} skipped (Nascent doesn't bid), ${e} expired archived, ${d} duplicates merged`,6000);return{s,e,d}}
-window.cleanUp=clean;setTimeout(()=>clean(false).then(()=>App.refresh()),2500);
+window.cleanUp=clean;setTimeout(()=>clean(true).then(()=>App.refresh()),2500);
 const _st=window.saveT;window.saveT=async function(t,w){if(t&&['Screening','Decided'].includes(t.stage)&&!t.archived&&S.settings.autoSkip!==false){const y=skipWhy(t);if(y){skip(t,y);setTimeout(()=>toast(`Skipped: ${y}. Tap Modules → Skipped to restore.`,5000),300)}}return _st(t,w)};
 /* tasks: remember when done */
 const _sv=window.save;window.save=async function(c){if(c==='tasks')S.tasks.forEach(x=>{if(x.st==='Done'&&!x.doneAt)x.doneAt=Date.now();if(x.st!=='Done')delete x.doneAt});return _sv(c)};
